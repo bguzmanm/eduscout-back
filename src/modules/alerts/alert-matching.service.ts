@@ -11,7 +11,7 @@ type JobForMatch = {
   requirements: string | null;
   region: string | null;
   jobType: string | null;
-  source: { category: string } | null;
+  source: { name: string; category: string } | null;
 };
 
 type AlertForMatch = {
@@ -92,6 +92,7 @@ export class AlertMatchingService {
           job.department,
           job.description,
           job.requirements,
+          job.source?.name,
         ]
           .filter(Boolean)
           .join(' '),

@@ -15,7 +15,7 @@ function makeJob(overrides: Record<string, unknown> = {}) {
     requirements: 'Magíster',
     region: 'Región Metropolitana',
     jobType: 'Jornada Completa',
-    source: { category: 'universidad_publica' },
+    source: { name: 'Universidad Central', category: 'universidad_publica' },
     ...overrides,
   };
 }
@@ -74,6 +74,21 @@ describe('AlertMatchingService.matchAlert', () => {
     const service = makeService(repo);
     const count = await service.matchAlert(
       makeAlert({ keywords: ['informática'] }),
+    );
+
+    expect(count).toBe(1);
+  });
+
+  it('matchea keywords que aparecen solo en el nombre de la institución', async () => {
+    const job = makeJob();
+    const repo = {
+      findAllActiveJobs: async () => [job],
+      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
+    };
+
+    const service = makeService(repo);
+    const count = await service.matchAlert(
+      makeAlert({ keywords: ['UNIVERSIDAD CENTRAL'] }),
     );
 
     expect(count).toBe(1);
