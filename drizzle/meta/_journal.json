@@ -148,6 +148,13 @@
       "when": 1793673261208,
       "tag": "0020_add_job_postal_code",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796050404595,
+      "tag": "0021_unaccent_search",
+      "breakpoints": true
     }
   ]
 }

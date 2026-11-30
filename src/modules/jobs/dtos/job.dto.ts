@@ -6,7 +6,8 @@ import type { PaginationMeta } from '../../../common/types';
 export class SearchJobsDto extends PaginationDto {
   @ApiProperty({
     required: false,
-    description: 'Término de búsqueda para filtrar ofertas',
+    description:
+      'Término de búsqueda (sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución',
   })
   @IsOptional()
   @IsString()

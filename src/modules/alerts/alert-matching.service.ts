@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { normalizeSearchText } from '../../common/utils/text';
 import { AlertsRepository } from './alerts.repository';
 
 type JobForMatch = {
@@ -22,10 +23,7 @@ type AlertForMatch = {
 };
 
 export function normalizeMatchText(value: string): string {
-  return value
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toLowerCase();
+  return normalizeSearchText(value);
 }
 
 @Injectable()

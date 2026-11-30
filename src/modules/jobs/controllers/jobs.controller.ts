@@ -21,7 +21,11 @@ export class JobsController {
 
   @Get()
   @ApiOperation({ summary: 'Obtener todas las ofertas' })
-  @ApiQuery({ name: 'q', required: false, description: 'Término de búsqueda' })
+  @ApiQuery({
+    name: 'q',
+    required: false,
+    description: 'Término de búsqueda en ofertas e instituciones',
+  })
   @ApiQuery({
     name: 'source',
     required: false,

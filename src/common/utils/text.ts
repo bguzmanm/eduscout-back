@@ -1,4 +1,17 @@
 /**
+ * Texto libre de búsqueda: sin acentos, en minúsculas y sin espacios sobrantes.
+ * La columna se normaliza en SQL con `unaccent()` y el término se normaliza
+ * acá, así que "Informática", "informatica" e "INFORMÁTICA" dan lo mismo.
+ */
+export function normalizeSearchText(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+/**
  * Los HTML de las instituciones vienen llenos de `&nbsp;` y otros espacios
  * "invisibles" (thin space, narrow no-break space, ideographic space). El
  * navegador no los puede cortar al justified, así que una frase completa queda

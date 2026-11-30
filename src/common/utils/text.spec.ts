@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { normalizeRichText, normalizeText } from './text';
+import {
+  normalizeRichText,
+  normalizeSearchText,
+  normalizeText,
+} from './text';
 
 const NBSP = '\u00a0';
 const THIN = '\u2009';
@@ -29,6 +33,20 @@ describe('normalizeText', () => {
     expect(/[\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000]/.test(normalized)).toBe(
       false,
     );
+  });
+});
+
+describe('normalizeSearchText', () => {
+  it('quita acentos, pasa a minúsculas y recorta', () => {
+    expect(normalizeSearchText('  Informática Matemáticas  ')).toBe(
+      'informatica matematicas',
+    );
+    expect(normalizeSearchText('INFORMÁTICA')).toBe('informatica');
+    expect(normalizeSearchText('Áéíóú Ñandú')).toBe('aeiou nandu');
+  });
+
+  it('no modifica un término ya normalizado', () => {
+    expect(normalizeSearchText('profesor')).toBe('profesor');
   });
 });
 

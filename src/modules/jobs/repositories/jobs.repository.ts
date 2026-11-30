@@ -11,11 +11,27 @@ import {
   lt,
   count,
   isNotNull,
+  or,
+  sql,
   SQL,
   desc,
 } from 'drizzle-orm';
 import { REGIONS, normalizeRegion } from '../../../common/utils/regions';
-import { normalizeRichText, normalizeText } from '../../../common/utils/text';
+import {
+  normalizeRichText,
+  normalizeSearchText,
+  normalizeText,
+} from '../../../common/utils/text';
+
+/** Campos cubiertos por la búsqueda libre `q` (incluye la institución). */
+const SEARCH_COLUMNS = [
+  schema.jobs.title,
+  schema.jobs.company,
+  schema.jobs.department,
+  schema.jobs.description,
+  schema.jobs.requirements,
+  schema.sources.name,
+];
 
 /** Columnas de texto de una línea que los adapters scrapean con espacios raros. */
 const SINGLE_LINE_FIELDS = [
@@ -252,10 +268,17 @@ export class JobsRepository {
     const conditions: SQL[] = [];
 
     if (filters.q) {
-      const pattern = `%${filters.q}%`;
-      conditions.push(
-        ilike(schema.jobs.title, pattern),
-      );
+      const term = normalizeSearchText(filters.q);
+      if (term) {
+        const pattern = `%${term}%`;
+        conditions.push(
+          or(
+            ...SEARCH_COLUMNS.map((column) =>
+              sql`unaccent(${column}) ilike ${pattern}`,
+            ),
+          )!,
+        );
+      }
     }
 
     if (filters.sourceSlug) {
