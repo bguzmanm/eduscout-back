@@ -12,6 +12,17 @@ export function normalizeSearchText(value: string): string {
 }
 
 /**
+ * Divide una keyword en términos individuales. Las alertas tratan cada
+ * término como una alternativa (OR), así que una frase como "profesor docente"
+ * calza si aparece cualquiera de sus palabras.
+ */
+export function splitSearchKeywords(value: string): string[] {
+  return normalizeSearchText(value)
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+/**
  * Los HTML de las instituciones vienen llenos de `&nbsp;` y otros espacios
  * "invisibles" (thin space, narrow no-break space, ideographic space). El
  * navegador no los puede cortar al justified, así que una frase completa queda

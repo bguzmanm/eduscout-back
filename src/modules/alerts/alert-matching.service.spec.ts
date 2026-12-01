@@ -123,6 +123,40 @@ describe('AlertMatchingService.matchAlert', () => {
     expect(count).toBe(0);
   });
 
+  it('trata una frase con varias palabras como OR de sus términos', async () => {
+    const job = makeJob({
+      title: 'Ingeniero de Software',
+      description: 'Desarrollo docente en tecnología',
+    });
+    const repo = {
+      findAllActiveJobs: async () => [job],
+      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
+    };
+
+    const service = makeService(repo);
+    const count = await service.matchAlert(
+      makeAlert({
+        keywords: ['PROFESOR DOCENTE TECNOLOGIA INFORMATICA'],
+      }),
+    );
+
+    expect(count).toBe(1);
+  });
+
+  it('una frase con espacios no matchea si ninguna palabra aparece', async () => {
+    const repo = {
+      findAllActiveJobs: async () => [makeJob()],
+      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
+    };
+
+    const service = makeService(repo);
+    const count = await service.matchAlert(
+      makeAlert({ keywords: ['astronomia biologia marina'] }),
+    );
+
+    expect(count).toBe(0);
+  });
+
   it('no inserta nada cuando no hay coincidencias', async () => {
     let insertCalls = 0;
     const repo = {

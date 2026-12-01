@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { normalizeSearchText } from '../../common/utils/text';
+import { normalizeSearchText, splitSearchKeywords } from '../../common/utils/text';
 import { AlertsRepository } from './alerts.repository';
 
 type JobForMatch = {
@@ -97,9 +97,10 @@ export class AlertMatchingService {
           .filter(Boolean)
           .join(' '),
       );
-      const keywordFound = alert.keywords.some((keyword) =>
-        haystack.includes(normalizeMatchText(keyword)),
-      );
+      const keywordFound = alert.keywords.some((keyword) => {
+        const terms = splitSearchKeywords(keyword);
+        return terms.length > 0 && terms.some((term) => haystack.includes(term));
+      });
       if (!keywordFound) return false;
     }
 

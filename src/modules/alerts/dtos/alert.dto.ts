@@ -21,8 +21,9 @@ export class CreateAlertDto {
   @ApiProperty({
     required: false,
     type: [String],
-    description: 'Palabras clave que deben aparecer en la oferta',
-    example: ['profesor', 'ingeniería'],
+    description:
+      'Palabras clave para filtrar ofertas. Cada elemento coincide si alguna de sus palabras aparece (OR, sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución.',
+    example: ['profesor', 'ingeniería informática'],
   })
   @IsOptional()
   @IsArray()
@@ -71,7 +72,12 @@ export class UpdateAlertDto {
   @MaxLength(100)
   name?: string;
 
-  @ApiProperty({ required: false, type: [String] })
+  @ApiProperty({
+    required: false,
+    type: [String],
+    description:
+      'Palabras clave para filtrar ofertas. Cada elemento coincide si alguna de sus palabras aparece (OR, sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución.',
+  })
   @IsOptional()
   @IsArray()
   @IsString({ each: true })

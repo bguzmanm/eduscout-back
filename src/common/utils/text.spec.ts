@@ -3,6 +3,7 @@ import {
   normalizeRichText,
   normalizeSearchText,
   normalizeText,
+  splitSearchKeywords,
 } from './text';
 
 const NBSP = '\u00a0';
@@ -47,6 +48,22 @@ describe('normalizeSearchText', () => {
 
   it('no modifica un término ya normalizado', () => {
     expect(normalizeSearchText('profesor')).toBe('profesor');
+  });
+});
+
+describe('splitSearchKeywords', () => {
+  it('divide por espacios y normaliza cada término', () => {
+    expect(
+      splitSearchKeywords('  PROFESOR   DOCENTE TECNOLOGIA  INFORMÁTICA '),
+    ).toEqual(['profesor', 'docente', 'tecnologia', 'informatica']);
+  });
+
+  it('mantiene una palabra única como un solo término', () => {
+    expect(splitSearchKeywords('Informática')).toEqual(['informatica']);
+  });
+
+  it('descarta valores vacíos', () => {
+    expect(splitSearchKeywords('   ')).toEqual([]);
   });
 });
 
