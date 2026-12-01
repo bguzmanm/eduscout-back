@@ -19,8 +19,8 @@ import {
 import { REGIONS, normalizeRegion } from '../../../common/utils/regions';
 import {
   normalizeRichText,
-  normalizeSearchText,
   normalizeText,
+  splitSearchKeywords,
 } from '../../../common/utils/text';
 
 /** Campos cubiertos por la búsqueda libre `q` (incluye la institución). */
@@ -268,14 +268,18 @@ export class JobsRepository {
     const conditions: SQL[] = [];
 
     if (filters.q) {
-      const term = normalizeSearchText(filters.q);
-      if (term) {
-        const pattern = `%${term}%`;
+      // Cada palabra busca por separado: "tecnologia informatica" calza si
+      // aparece cualquiera de las dos, igual que las keywords de las alertas.
+      const terms = splitSearchKeywords(filters.q);
+      if (terms.length > 0) {
         conditions.push(
           or(
-            ...SEARCH_COLUMNS.map((column) =>
-              sql`unaccent(${column}) ilike ${pattern}`,
-            ),
+            ...terms.flatMap((term) => {
+              const pattern = `%${term}%`;
+              return SEARCH_COLUMNS.map((column) =>
+                sql`unaccent(${column}) ilike ${pattern}`,
+              );
+            }),
           )!,
         );
       }

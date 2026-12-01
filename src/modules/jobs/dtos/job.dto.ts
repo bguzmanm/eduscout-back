@@ -7,7 +7,7 @@ export class SearchJobsDto extends PaginationDto {
   @ApiProperty({
     required: false,
     description:
-      'Término de búsqueda (sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución',
+      'Término de búsqueda (sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución. Si tiene varias palabras, calza cualquiera de ellas.',
   })
   @IsOptional()
   @IsString()

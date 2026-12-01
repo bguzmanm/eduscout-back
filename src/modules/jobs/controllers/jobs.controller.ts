@@ -24,7 +24,7 @@ export class JobsController {
   @ApiQuery({
     name: 'q',
     required: false,
-    description: 'Término de búsqueda en ofertas e instituciones',
+    description: 'Término de búsqueda en ofertas e instituciones (OR por palabras)',
   })
   @ApiQuery({
     name: 'source',
