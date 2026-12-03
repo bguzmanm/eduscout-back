@@ -1,0 +1,1 @@
+ALTER TABLE "jobs" ADD COLUMN "street_address" varchar(255);

@@ -95,6 +95,13 @@ export class JobResponseDto {
   location: string | null;
 
   @ApiProperty({
+    example: 'Av. Providencia 1234, Providencia',
+    description: 'Dirección exacta cuando la fuente la publica',
+    nullable: true,
+  })
+  streetAddress: string | null;
+
+  @ApiProperty({
     example: 'Metropolitana',
     description: 'Región',
     nullable: true,

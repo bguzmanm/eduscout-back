@@ -71,6 +71,8 @@ export const jobs = pgTable(
     company: varchar('company', { length: 255 }),
     department: varchar('department', { length: 255 }),
     location: text('location'),
+    // Dirección exacta cuando la fuente la publica (JSON-LD JobPosting).
+    streetAddress: varchar('street_address', { length: 255 }),
     region: varchar('region', { length: 100 }),
     jobType: varchar('job_type', { length: 100 }),
     description: text('description'),

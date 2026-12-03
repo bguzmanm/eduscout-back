@@ -40,6 +40,17 @@ describe('normalizeRegion', () => {
     expect(normalizeRegion('Temuco')).toBe('Araucanía');
     expect(normalizeRegion('Punta Arenas')).toBe('Magallanes');
     expect(normalizeRegion('Copiapó')).toBe('Atacama');
+    expect(normalizeRegion('La Serena')).toBe('Coquimbo');
+    expect(normalizeRegion('Rancagua')).toBe("O'Higgins");
+    expect(normalizeRegion('Viña del Mar')).toBe('Valparaíso');
+  });
+
+  it('reconoce sedes y campus con el nombre de la comuna', () => {
+    expect(normalizeRegion('Sede Melipilla')).toBe('Metropolitana');
+    expect(normalizeRegion('Sede Alameda Jornada Diurna')).toBe('Metropolitana');
+    expect(normalizeRegion('Sede Plaza Norte')).toBe('Metropolitana');
+    expect(normalizeRegion('Campus San Joaquín')).toBe('Metropolitana');
+    expect(normalizeRegion('Campus Villarrica')).toBe('Araucanía');
   });
 
   it('devuelve null cuando no hay una región identificable', () => {

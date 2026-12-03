@@ -86,6 +86,7 @@ export class SantoTomasAdapter implements ScraperAdapter {
       company: String(detail.nombreEmpresaFantasia ?? '') || this.sourceName,
       department: String(detail.nombreArea ?? '') || null,
       location: comuna && regionName ? `${comuna}, ${regionName}` : null,
+      streetAddress: String(ubicacion.direccion ?? '') || null,
       region: regionName || null,
       jobType: String(detail.nombreJornada ?? '') || null,
       description: String(detail.descripcionOferta ?? '') || null,

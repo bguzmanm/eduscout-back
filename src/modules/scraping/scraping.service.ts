@@ -322,6 +322,7 @@ export class ScrapingService {
               company: rawJob.company,
               department: rawJob.department,
               location: rawJob.location,
+              streetAddress: rawJob.streetAddress,
               region: rawJob.region,
               jobType: rawJob.jobType,
               description: rawJob.description,

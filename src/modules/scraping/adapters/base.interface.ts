@@ -4,6 +4,7 @@ export interface RawJob {
   company?: string | null;
   department?: string | null;
   location?: string | null;
+  streetAddress?: string | null;
   region?: string | null;
   jobType?: string | null;
   description?: string | null;

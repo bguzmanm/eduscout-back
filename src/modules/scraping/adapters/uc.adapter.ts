@@ -2,6 +2,7 @@ import axios from 'axios';
 import { Logger } from '@nestjs/common';
 import * as cheerio from 'cheerio';
 import type { ScraperAdapter, RawJob } from './base.interface';
+import { normalizeRegion } from '../../../common/utils/regions';
 
 const BASE_URL = 'https://cargosacademicos.uc.cl';
 
@@ -50,7 +51,8 @@ export class UcAdapter implements ScraperAdapter {
           company: this.sourceName,
           department: faculty || unit || null,
           location: campus || 'Santiago',
-          region: 'Metropolitana',
+          // El campus manda: Villarrica está en La Araucanía, no en la RM.
+          region: normalizeRegion(campus) ?? 'Metropolitana',
           jobType: null,
           description: $card.find('.content p').text().trim() || null,
           deadline: deadline ? this.parseDate(deadline) : undefined,

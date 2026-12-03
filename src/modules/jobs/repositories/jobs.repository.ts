@@ -39,6 +39,7 @@ const SINGLE_LINE_FIELDS = [
   'company',
   'department',
   'location',
+  'streetAddress',
   'jobType',
   'salaryRange',
   'postalCode',
@@ -176,11 +177,17 @@ export class JobsRepository {
 
     // Los adapters scrapean la región como texto libre: se canoniza aquí, que
     // es el único punto por donde entran ofertas. Si el adapter no la informa
-    // (undefined) no se toca la que ya tuviera la oferta.
-    const payload =
-      clean.region === undefined
-        ? clean
-        : { ...clean, region: normalizeRegion(clean.region) };
+    // (undefined) no se toca la que ya tuviera la oferta. Cuando falta o no es
+    // reconocible, se intenta deducir de la ubicación (p. ej. "La Serena");
+    // la región explícita siempre manda porque una sede puede llamarse como
+    // otra ciudad (p. ej. "Sede San Carlos" de Duoc está en Las Condes).
+    let region =
+      clean.region === undefined ? undefined : normalizeRegion(clean.region);
+    if (!region && clean.location !== undefined) {
+      region = normalizeRegion(clean.location) ?? region;
+    }
+
+    const payload = { ...clean, region };
 
     if (existing) {
       const [updated] = await this.db

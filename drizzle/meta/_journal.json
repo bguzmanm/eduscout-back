@@ -155,6 +155,13 @@
       "when": 1796050404595,
       "tag": "0021_unaccent_search",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1796315655463,
+      "tag": "0022_add_job_street_address",
+      "breakpoints": true
     }
   ]
 }

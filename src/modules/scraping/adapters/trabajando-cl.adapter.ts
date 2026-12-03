@@ -98,6 +98,7 @@ export class TrabajandoClAdapter implements ScraperAdapter {
         String(detail.nombreEmpresaFantasia ?? '') || this.sourceName,
       department: String(detail.nombreArea ?? '') || null,
       location: location || null,
+      streetAddress: String(ubicacion.direccion ?? '') || null,
       region: regionName || this.extractRegion(card.location),
       jobType: String(detail.nombreJornada ?? '') || null,
       description: String(detail.descripcionOferta ?? '') || null,
