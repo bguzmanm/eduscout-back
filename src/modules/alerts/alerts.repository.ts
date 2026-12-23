@@ -1,8 +1,14 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, count, eq, gte, inArray, isNull } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, isNull, or, sql, SQL } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { DRIZZLE_PROVIDER } from '../database/database.module';
 import * as schema from '../../db/schema';
+import { buildJobKeywordCondition } from '../../common/db/job-keyword-condition';
+import {
+  escapeLikePattern,
+  normalizeSearchText,
+  splitSearchKeywords,
+} from '../../common/utils/text';
 
 export interface AlertCriteria {
   name?: string;
@@ -11,6 +17,76 @@ export interface AlertCriteria {
   jobTypes?: string[];
   categories?: string[];
   isActive?: boolean;
+}
+
+/** Criterios que definen qué ofertas calzan con una alerta. */
+export interface AlertMatchCriteria {
+  keywords: string[];
+  regions: string[];
+  jobTypes: string[];
+  categories: string[];
+}
+
+/** Cantidad máxima de filas por INSERT al guardar matches. */
+const MATCH_INSERT_BATCH_SIZE = 500;
+
+function likePattern(value: string): string {
+  return `%${escapeLikePattern(value)}%`;
+}
+
+/**
+ * Condiciones SQL equivalentes al matching de alertas (mismas reglas que la
+ * búsqueda libre): keywords como OR de términos sin acentos ni mayúsculas,
+ * región y jornada por subcadena, categoría exacta. El filtrado ocurre en
+ * Postgres para no cargar todas las ofertas activas en memoria.
+ */
+export function buildAlertMatchConditions(
+  alert: AlertMatchCriteria,
+): SQL[] {
+  const conditions: SQL[] = [];
+
+  if (alert.keywords.length > 0) {
+    // Cada keyword aporta sus palabras como alternativas (OR).
+    const terms = [...new Set(alert.keywords.flatMap(splitSearchKeywords))];
+    const keywordCondition = buildJobKeywordCondition(terms);
+    conditions.push(keywordCondition ?? sql`false`);
+  }
+
+  if (alert.regions.length > 0) {
+    conditions.push(
+      or(
+        ...alert.regions.map((region) => {
+          const pattern = likePattern(normalizeSearchText(region));
+          return sql`unaccent(coalesce(${schema.jobs.region}, '')) ilike ${pattern}`;
+        }),
+      )!,
+    );
+  }
+
+  if (alert.jobTypes.length > 0) {
+    conditions.push(
+      or(
+        ...alert.jobTypes.map((jobType) => {
+          const pattern = likePattern(normalizeSearchText(jobType));
+          return sql`unaccent(coalesce(${schema.jobs.jobType}, '')) ilike ${pattern}`;
+        }),
+      )!,
+    );
+  }
+
+  if (alert.categories.length > 0) {
+    conditions.push(inArray(schema.sources.category, alert.categories));
+  }
+
+  return conditions;
+}
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    batches.push(items.slice(i, i + size));
+  }
+  return batches;
 }
 
 @Injectable()
@@ -146,23 +222,28 @@ export class AlertsRepository {
     });
   }
 
-  async findNewJobs(since: Date) {
-    return this.db.query.jobs.findMany({
-      where: and(
-        eq(schema.jobs.isActive, true),
-        gte(schema.jobs.createdAt, since),
-      ),
-      with: { source: true },
-      orderBy: (j, { asc }) => [asc(j.id)],
-    });
-  }
+  /**
+   * IDs de ofertas activas que calzan con la alerta, resueltos en SQL.
+   * `since` limita a las creadas desde esa fecha (corrida de scraping).
+   */
+  async findMatchingJobIds(
+    alert: AlertMatchCriteria,
+    options: { since?: Date } = {},
+  ): Promise<number[]> {
+    const conditions = [
+      eq(schema.jobs.isActive, true),
+      ...(options.since ? [gte(schema.jobs.createdAt, options.since)] : []),
+      ...buildAlertMatchConditions(alert),
+    ];
 
-  async findAllActiveJobs() {
-    return this.db.query.jobs.findMany({
-      where: eq(schema.jobs.isActive, true),
-      with: { source: true },
-      orderBy: (j, { asc }) => [asc(j.id)],
-    });
+    const rows = await this.db
+      .select({ id: schema.jobs.id })
+      .from(schema.jobs)
+      .leftJoin(schema.sources, eq(schema.jobs.sourceId, schema.sources.id))
+      .where(and(...conditions))
+      .orderBy(asc(schema.jobs.id));
+
+    return rows.map((row) => row.id);
   }
 
   async replaceMatches(
@@ -174,15 +255,7 @@ export class AlertsRepository {
         .delete(schema.alertMatches)
         .where(eq(schema.alertMatches.alertId, alertId));
 
-      if (jobIds.length === 0) return 0;
-
-      const inserted = await tx
-        .insert(schema.alertMatches)
-        .values(jobIds.map((jobId) => ({ alertId, jobId, notifiedAt: new Date() })))
-        .onConflictDoNothing()
-        .returning();
-
-      return inserted.length;
+      return this.insertMatchBatches(tx, alertId, jobIds, new Date());
     });
   }
 
@@ -190,15 +263,31 @@ export class AlertsRepository {
     alertId: number,
     jobIds: number[],
   ): Promise<number> {
-    if (jobIds.length === 0) return 0;
+    return this.insertMatchBatches(this.db, alertId, jobIds);
+  }
 
-    const inserted = await this.db
-      .insert(schema.alertMatches)
-      .values(jobIds.map((jobId) => ({ alertId, jobId })))
-      .onConflictDoNothing()
-      .returning();
-
-    return inserted.length;
+  private async insertMatchBatches(
+    executor: Pick<PostgresJsDatabase<typeof schema>, 'insert'>,
+    alertId: number,
+    jobIds: number[],
+    notifiedAt?: Date,
+  ): Promise<number> {
+    let inserted = 0;
+    for (const batch of chunk(jobIds, MATCH_INSERT_BATCH_SIZE)) {
+      const rows = await executor
+        .insert(schema.alertMatches)
+        .values(
+          batch.map((jobId) => ({
+            alertId,
+            jobId,
+            ...(notifiedAt ? { notifiedAt } : {}),
+          })),
+        )
+        .onConflictDoNothing()
+        .returning({ id: schema.alertMatches.id });
+      inserted += rows.length;
+    }
+    return inserted;
   }
 
   async markNotifiedByAlert(alertId: number): Promise<void> {

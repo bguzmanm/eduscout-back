@@ -1,29 +1,19 @@
 import { describe, expect, it } from 'bun:test';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { AlertMatchingService } from './alert-matching.service';
 import {
-  AlertMatchingService,
-  normalizeMatchText,
-} from './alert-matching.service';
-import type { AlertsRepository } from './alerts.repository';
+  buildAlertMatchConditions,
+  type AlertMatchCriteria,
+  type AlertsRepository,
+} from './alerts.repository';
 
-function makeJob(overrides: Record<string, unknown> = {}) {
-  return {
-    id: 1,
-    title: 'Docente de Matemáticas',
-    company: 'Universidad X',
-    department: 'Facultad de Ciencias',
-    description: 'Docencia en pregrado',
-    requirements: 'Magíster',
-    region: 'Región Metropolitana',
-    jobType: 'Jornada Completa',
-    source: { name: 'Universidad Central', category: 'universidad_publica' },
-    ...overrides,
-  };
-}
+const dialect = new PgDialect();
 
-function makeAlert(overrides: Record<string, unknown> = {}) {
+function makeCriteria(
+  overrides: Partial<AlertMatchCriteria> = {},
+): AlertMatchCriteria {
   return {
-    id: 10,
-    keywords: ['matemáticas'],
+    keywords: [],
     regions: [],
     jobTypes: [],
     categories: [],
@@ -31,216 +21,180 @@ function makeAlert(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function makeService(repository: unknown) {
-  return new AlertMatchingService(
-    repository as unknown as AlertsRepository,
+function render(alert: AlertMatchCriteria) {
+  return buildAlertMatchConditions(alert).map((condition) =>
+    dialect.sqlToQuery(condition),
   );
 }
 
-describe('normalizeMatchText', () => {
-  it('elimina acentos y normaliza a minúsculas', () => {
-    expect(normalizeMatchText('Informática Matemáticas Áéíóú')).toBe(
-      'informatica matematicas aeiou',
+describe('buildAlertMatchConditions', () => {
+  it('no agrega condiciones si la alerta no tiene criterios', () => {
+    expect(render(makeCriteria())).toEqual([]);
+  });
+
+  it('busca cada término de keyword en las seis columnas y sin acentos ni mayúsculas', () => {
+    const queries = render(makeCriteria({ keywords: ['MATEMÁTICAS'] }));
+
+    expect(queries).toHaveLength(1);
+    expect(queries[0].sql).toContain('immutable_unaccent');
+    expect(queries[0].sql).not.toContain(' unaccent(');
+    expect(queries[0].sql).toContain('ilike');
+    // 5 columnas de la oferta + subconsulta por nombre de institución.
+    expect(queries[0].sql).toContain('ANY(');
+    expect(queries[0].sql).toContain('ARRAY(SELECT');
+    expect(queries[0].sql).toContain('INNER JOIN "sources"');
+    expect(queries[0].params).toEqual(Array(6).fill('%matematicas%'));
+  });
+
+  it('trata una frase como OR de sus palabras y deduplica términos repetidos', () => {
+    const queries = render(
+      makeCriteria({ keywords: ['Informática programación', 'INFORMATICA'] }),
     );
+
+    const params = queries[0].params as string[];
+    expect(new Set(params)).toEqual(
+      new Set(['%informatica%', '%programacion%']),
+    );
+    expect(params).toHaveLength(12);
+    expect(queries[0].sql).toContain(' or ');
+  });
+
+  it('una keyword vacía no calza con ninguna oferta', () => {
+    const [query] = render(makeCriteria({ keywords: ['   '] }));
+    expect(query.sql).toBe('false');
+  });
+
+  it('escapa comodines de LIKE para que la búsqueda sea literal', () => {
+    const [query] = render(makeCriteria({ keywords: ['100%_docente'] }));
+    expect(query.params).toContain('%100\\%\\_docente%');
+  });
+
+  it('filtra región y jornada por subcadena normalizada', () => {
+    const queries = render(
+      makeCriteria({ regions: ['Biobío'], jobTypes: ['Jornada Completa'] }),
+    );
+
+    expect(queries).toHaveLength(2);
+    expect(queries[0].sql).toContain('region');
+    expect(queries[0].params).toEqual(['%biobio%']);
+    expect(queries[1].sql).toContain('job_type');
+    expect(queries[1].params).toEqual(['%jornada completa%']);
+  });
+
+  it('filtra categoría de institución por igualdad', () => {
+    const [query] = render(
+      makeCriteria({ categories: ['universidad_publica'] }),
+    );
+    expect(query.sql).toContain(' in ');
+    expect(query.params).toEqual(['universidad_publica']);
   });
 });
 
+function makeService(repository: Record<string, unknown>) {
+  return new AlertMatchingService(repository as unknown as AlertsRepository);
+}
+
 describe('AlertMatchingService.matchAlert', () => {
-  it('matchea ofertas existentes por keyword al crear la alerta', async () => {
-    const job = makeJob({ id: 5, title: 'Profesor de Informática' });
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
+  it('pide los IDs que calzan en SQL e inserta los matches', async () => {
+    const requested: Array<{ alert: unknown; options: unknown }> = [];
+    const inserted: Array<[number, number[]]> = [];
+    const alert = { id: 10, ...makeCriteria({ keywords: ['informática'] }) };
 
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['informática'] }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('matchea keywords que aparecen en la descripción', async () => {
-    const job = makeJob({
-      title: 'Docente de Programación',
-      description: 'Se requiere manejo de informática educativa',
+    const service = makeService({
+      findMatchingJobIds: async (a: unknown, options: unknown) => {
+        requested.push({ alert: a, options });
+        return [5, 6];
+      },
+      insertMatches: async (alertId: number, jobIds: number[]) => {
+        inserted.push([alertId, jobIds]);
+        return jobIds.length;
+      },
     });
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
 
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['informática'] }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('matchea keywords que aparecen solo en el nombre de la institución', async () => {
-    const job = makeJob();
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['UNIVERSIDAD CENTRAL'] }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('ignora mayúsculas y acentos en la keyword', async () => {
-    const job = makeJob({ title: 'Profesor de Informática' });
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['INFORMATICA'] }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('no matchea si la keyword no aparece en la oferta', async () => {
-    const repo = {
-      findAllActiveJobs: async () => [makeJob()],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['informática'] }),
-    );
-
-    expect(count).toBe(0);
-  });
-
-  it('trata una frase con varias palabras como OR de sus términos', async () => {
-    const job = makeJob({
-      title: 'Ingeniero de Software',
-      description: 'Desarrollo docente en tecnología',
-    });
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({
-        keywords: ['PROFESOR DOCENTE TECNOLOGIA INFORMATICA'],
-      }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('una frase con espacios no matchea si ninguna palabra aparece', async () => {
-    const repo = {
-      findAllActiveJobs: async () => [makeJob()],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ keywords: ['astronomia biologia marina'] }),
-    );
-
-    expect(count).toBe(0);
+    expect(await service.matchAlert(alert)).toBe(2);
+    expect(requested).toEqual([{ alert, options: undefined }]);
+    expect(inserted).toEqual([[10, [5, 6]]]);
   });
 
   it('no inserta nada cuando no hay coincidencias', async () => {
     let insertCalls = 0;
-    const repo = {
-      findAllActiveJobs: async () => [makeJob()],
-      insertMatches: async (_alertId: number, ids: number[]) => {
+    const service = makeService({
+      findMatchingJobIds: async () => [],
+      insertMatches: async () => {
         insertCalls++;
-        return ids.length;
+        return 0;
       },
-    };
+    });
 
-    const service = makeService(repo);
-    await service.matchAlert(makeAlert({ keywords: ['informática'] }));
-
+    expect(
+      await service.matchAlert({ id: 10, ...makeCriteria() }),
+    ).toBe(0);
     expect(insertCalls).toBe(0);
-  });
-
-  it('filtra por región', async () => {
-    const repo = {
-      findAllActiveJobs: async () => [makeJob()],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ regions: ['Biobío'] }),
-    );
-
-    expect(count).toBe(0);
-  });
-
-  it('filtra por jornada sin diferenciar acentos', async () => {
-    const job = makeJob({ jobType: 'Jornada Completa' });
-    const repo = {
-      findAllActiveJobs: async () => [job],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ jobTypes: ['Jornada completa'] }),
-    );
-
-    expect(count).toBe(1);
-  });
-
-  it('filtra por categoría de fuente', async () => {
-    const repo = {
-      findAllActiveJobs: async () => [makeJob()],
-      insertMatches: async (_alertId: number, ids: number[]) => ids.length,
-    };
-
-    const service = makeService(repo);
-    const count = await service.matchAlert(
-      makeAlert({ categories: ['ip_chile'] }),
-    );
-
-    expect(count).toBe(0);
   });
 });
 
 describe('AlertMatchingService.replaceAlertMatches', () => {
-  it('borra los matches previos y reinserta los vigentes', async () => {
-    let replacedAlertId: number | undefined;
-    let replacedJobIds: number[] | undefined;
-
-    const repo = {
-      findAllActiveJobs: async () => [
-        makeJob({ id: 5, title: 'Profesor de Informática' }),
-        makeJob({ id: 6, title: 'Docente de Física' }),
-      ],
+  it('reemplaza los matches por los IDs vigentes que devuelve SQL', async () => {
+    const replaced: Array<[number, number[]]> = [];
+    const service = makeService({
+      findMatchingJobIds: async () => [5],
       replaceMatches: async (alertId: number, jobIds: number[]) => {
-        replacedAlertId = alertId;
-        replacedJobIds = jobIds;
+        replaced.push([alertId, jobIds]);
         return jobIds.length;
       },
-    };
+    });
 
-    const service = makeService(repo);
-    const count = await service.replaceAlertMatches(
-      makeAlert({ keywords: ['informática'] }),
-    );
+    const count = await service.replaceAlertMatches({
+      id: 10,
+      ...makeCriteria({ keywords: ['informática'] }),
+    });
 
-    expect(replacedAlertId).toBe(10);
-    expect(replacedJobIds).toEqual([5]);
+    expect(replaced).toEqual([[10, [5]]]);
     expect(count).toBe(1);
+  });
+});
+
+describe('AlertMatchingService.matchNewJobs', () => {
+  it('evalúa cada alerta activa solo contra las ofertas creadas desde `since`', async () => {
+    const since = new Date('2026-12-23T06:00:00Z');
+    const calls: Array<{ alertId: number; options: unknown }> = [];
+    const inserts: Array<[number, number[]]> = [];
+    const alerts = [
+      { id: 1, ...makeCriteria({ keywords: ['informática'] }) },
+      { id: 2, ...makeCriteria({ categories: ['universidad_publica'] }) },
+    ];
+
+    const service = makeService({
+      findActiveAlerts: async () => alerts,
+      findMatchingJobIds: async (alert: { id: number }, options: unknown) => {
+        calls.push({ alertId: alert.id, options });
+        return alert.id === 1 ? [3, 4] : [];
+      },
+      insertMatches: async (alertId: number, jobIds: number[]) => {
+        inserts.push([alertId, jobIds]);
+        return jobIds.length;
+      },
+    });
+
+    expect(await service.matchNewJobs(since)).toBe(2);
+    expect(calls).toEqual([
+      { alertId: 1, options: { since } },
+      { alertId: 2, options: { since } },
+    ]);
+    expect(inserts).toEqual([[1, [3, 4]]]);
+  });
+
+  it('no consulta ofertas si no hay alertas activas', async () => {
+    let queried = false;
+    const service = makeService({
+      findActiveAlerts: async () => [],
+      findMatchingJobIds: async () => {
+        queried = true;
+        return [];
+      },
+    });
+
+    expect(await service.matchNewJobs(new Date())).toBe(0);
+    expect(queried).toBe(false);
   });
 });
