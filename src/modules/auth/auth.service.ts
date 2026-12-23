@@ -11,6 +11,8 @@ export interface TokenPayload {
   sub: string;
   exp: number;
   role?: 'admin' | 'candidate';
+  /** Versión del token del candidato; se compara con `candidates.token_version`. */
+  tv?: number;
 }
 
 export interface LoginResult {
@@ -104,11 +106,12 @@ export class AuthService {
     };
   }
 
-  issueCandidateToken(candidateId: number): LoginResult {
+  issueCandidateToken(candidateId: number, tokenVersion: number): LoginResult {
     const now = Date.now();
     const token = this.candidateJwt.sign({
       sub: `candidate:${candidateId}`,
       role: 'candidate',
+      tv: tokenVersion,
     });
 
     return {
@@ -134,8 +137,12 @@ export class AuthService {
   verifyCandidateToken(token: string): TokenPayload {
     try {
       const verified = this.candidateJwt.verify<TokenPayload>(token);
+      if (verified.role !== 'candidate') {
+        throw new UnauthorizedException('Token no autorizado para candidato');
+      }
       return { ...verified, exp: verified.exp * 1000 };
-    } catch {
+    } catch (error) {
+      if (error instanceof UnauthorizedException) throw error;
       throw new UnauthorizedException('Token de candidato inválido');
     }
   }

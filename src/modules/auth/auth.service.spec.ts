@@ -34,11 +34,19 @@ describe('AuthService', () => {
 
   it('emite y verifica tokens de candidato', () => {
     const service = new AuthService(makeConfig());
-    const result = service.issueCandidateToken(42);
+    const result = service.issueCandidateToken(42, 0);
 
     const payload = service.verifyCandidateToken(result.token);
     expect(payload.sub).toBe('candidate:42');
     expect(payload.role).toBe('candidate');
+    expect(payload.tv).toBe(0);
+  });
+
+  it('incluye la versión del token indicada al emitir', () => {
+    const service = new AuthService(makeConfig());
+    const result = service.issueCandidateToken(42, 5);
+
+    expect(service.verifyCandidateToken(result.token).tv).toBe(5);
   });
 
   it('rechaza un token admin verificado con la clave equivocada', () => {
@@ -53,7 +61,7 @@ describe('AuthService', () => {
 
   it('rechaza un token de candidato verificado con la clave de admin', () => {
     const service = new AuthService(makeConfig());
-    const result = service.issueCandidateToken(42);
+    const result = service.issueCandidateToken(42, 0);
 
     expect(() => service.verifyAdminToken(result.token)).toThrow();
   });

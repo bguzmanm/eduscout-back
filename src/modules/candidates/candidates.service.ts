@@ -86,7 +86,10 @@ export class CandidatesService {
       ...this.normalizeAttribution(data),
     });
 
-    const session = this.authService.issueCandidateToken(candidate.id);
+    const session = this.authService.issueCandidateToken(
+      candidate.id,
+      candidate.tokenVersion,
+    );
     return { token: session.token, candidate: this.toProfile(candidate) };
   }
 
@@ -97,7 +100,10 @@ export class CandidatesService {
       throw new UnauthorizedException('Correo o contraseña incorrectos');
     }
 
-    const session = this.authService.issueCandidateToken(candidate.id);
+    const session = this.authService.issueCandidateToken(
+      candidate.id,
+      candidate.tokenVersion,
+    );
     return { token: session.token, candidate: this.toProfile(candidate) };
   }
 
@@ -187,10 +193,20 @@ export class CandidatesService {
       throw new UnauthorizedException('La contraseña actual es incorrecta');
     }
 
-    await this.candidatesRepository.update(id, {
-      passwordHash: hashPassword(data.newPassword),
-    });
-    return { message: 'Contraseña actualizada con éxito' };
+    const updated = await this.candidatesRepository.setPassword(
+      id,
+      hashPassword(data.newPassword),
+    );
+    // La versión cambió: se emite un token nuevo para que la sesión actual
+    // siga funcionando y las demás queden invalidadas.
+    const session = this.authService.issueCandidateToken(
+      id,
+      updated.tokenVersion,
+    );
+    return {
+      message: 'Contraseña actualizada con éxito',
+      token: session.token,
+    };
   }
 
   async requestPasswordReset(email: string) {
@@ -267,11 +283,11 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
       );
     }
 
-    await this.candidatesRepository.update(candidate.id, {
-      passwordHash: hashPassword(newPassword),
-      resetTokenHash: null,
-      resetTokenExpiresAt: null,
-    });
+    await this.candidatesRepository.setPassword(
+      candidate.id,
+      hashPassword(newPassword),
+      { clearResetToken: true },
+    );
     return {
       message: 'Contraseña actualizada con éxito. Ya puedes iniciar sesión.',
     };

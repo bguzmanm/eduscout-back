@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { DRIZZLE_PROVIDER } from '../database/database.module';
 import * as schema from '../../db/schema';
@@ -106,6 +106,30 @@ export class CandidatesRepository {
     const [candidate] = await this.db
       .update(schema.candidates)
       .set({ ...data, updatedAt: new Date() })
+      .where(eq(schema.candidates.id, id))
+      .returning();
+    return candidate;
+  }
+
+  /**
+   * Cambia la contraseña e incrementa `tokenVersion` en una sola operación,
+   * para invalidar todas las sesiones emitidas antes del cambio.
+   */
+  async setPassword(
+    id: number,
+    passwordHash: string,
+    options: { clearResetToken?: boolean } = {},
+  ): Promise<CandidateRow> {
+    const [candidate] = await this.db
+      .update(schema.candidates)
+      .set({
+        passwordHash,
+        tokenVersion: sql`${schema.candidates.tokenVersion} + 1`,
+        updatedAt: new Date(),
+        ...(options.clearResetToken
+          ? { resetTokenHash: null, resetTokenExpiresAt: null }
+          : {}),
+      })
       .where(eq(schema.candidates.id, id))
       .returning();
     return candidate;

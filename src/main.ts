@@ -7,7 +7,6 @@ import helmet from 'helmet';
 import { HttpExceptionFilter } from './common/filters/http-exception.filter';
 import { RequestLoggerInterceptor } from './common/interceptors/request-logger.interceptor';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
-import { SanitizeHtmlPipe } from './common/pipes/sanitize-html.pipe';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule, {
@@ -24,7 +23,9 @@ async function bootstrap() {
     ? ["'self'"]
     : ["'self'", "'unsafe-inline'"];
 
-  app.getHttpAdapter().getInstance().enable('trust proxy');
+  // Solo se confía en el salto de nginx: req.ip toma la IP que nginx agregó
+  // (no la primera de la cadena, que el cliente puede falsificar).
+  app.getHttpAdapter().getInstance().enable('trust proxy', 1);
 
   app.use(
     helmet({
@@ -57,7 +58,6 @@ async function bootstrap() {
       forbidNonWhitelisted: true,
       transform: true,
     }),
-    new SanitizeHtmlPipe(),
   );
 
   app.useGlobalFilters(new HttpExceptionFilter());

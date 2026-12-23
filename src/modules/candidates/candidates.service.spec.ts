@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import { NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { CandidatesService } from './candidates.service';
-import { verifyPassword } from '../../common/utils/password';
+import { hashPassword, verifyPassword } from '../../common/utils/password';
 import type { CandidatesRepository } from './candidates.repository';
 import type { AuthService } from '../auth/auth.service';
 import type { MailerService } from '../mailer/mailer.service';
@@ -22,6 +22,7 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     name: 'Roberto Díaz',
     email: 'roberto@mail.com',
     passwordHash: 'salt:derived',
+    tokenVersion: 0,
     phone: null,
     cvFileName: null,
     cvMimeType: null,
@@ -115,23 +116,66 @@ describe('CandidatesService — recuperación de contraseña', () => {
       resetTokenHash: hashOf(token),
       resetTokenExpiresAt: new Date(Date.now() + 60 * 60 * 1000),
     });
-    const captured: { value: RepoUpdateData | null } = { value: null };
+    const captured: {
+      passwordHash: string | null;
+      clearResetToken: boolean;
+    } = { passwordHash: null, clearResetToken: false };
 
     const service = buildService({
       findByResetTokenHash: () => Promise.resolve(candidate),
-      update: (_id: number, data: RepoUpdateData) => {
-        captured.value = data;
-        return Promise.resolve({ ...candidate, ...data });
+      setPassword: (
+        _id: number,
+        passwordHash: string,
+        options?: { clearResetToken?: boolean },
+      ) => {
+        captured.passwordHash = passwordHash;
+        captured.clearResetToken = Boolean(options?.clearResetToken);
+        return Promise.resolve({ ...candidate, passwordHash });
       },
     });
 
     const result = await service.resetPassword(token, 'nueva-clave-9');
 
     expect(result.message).toContain('Contraseña actualizada');
-    const passwordHash = String(captured.value?.passwordHash);
+    const passwordHash = String(captured.passwordHash);
     expect(passwordHash).toBeTruthy();
     expect(verifyPassword('nueva-clave-9', passwordHash)).toBe(true);
-    expect(captured.value?.resetTokenHash).toBeNull();
+    expect(captured.clearResetToken).toBe(true);
+  });
+
+  it('cambiar la contraseña emite un token nuevo con la versión actualizada', async () => {
+    const candidate = makeCandidate({
+      passwordHash: hashPassword('clave-actual'),
+    });
+    const issued: Array<[number, number]> = [];
+
+    const service = new CandidatesService(
+      {
+        findById: () => Promise.resolve(candidate),
+        setPassword: (id: number, passwordHash: string) =>
+          Promise.resolve({ ...candidate, id, passwordHash, tokenVersion: 1 }),
+      } as unknown as CandidatesRepository,
+      {
+        issueCandidateToken: (id: number, tv: number) => {
+          issued.push([id, tv]);
+          return {
+            token: 'token-nuevo',
+            expiresAt: new Date().toISOString(),
+            expiresIn: 604800000,
+          };
+        },
+      } as unknown as AuthService,
+      new ConfigService({}),
+      { sendMail: () => Promise.resolve(false) } as unknown as MailerService,
+    );
+
+    const result = await service.changePassword(1, {
+      currentPassword: 'clave-actual',
+      newPassword: 'nueva-clave-9',
+    });
+
+    expect(result.token).toBe('token-nuevo');
+    expect(issued).toEqual([[1, 1]]);
   });
 
   it('rechaza tokens inválidos o expirados', async () => {

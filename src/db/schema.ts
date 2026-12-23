@@ -105,6 +105,8 @@ export const candidates = pgTable('candidates', {
   name: varchar('name', { length: 255 }).notNull(),
   email: varchar('email', { length: 255 }).notNull().unique(),
   passwordHash: varchar('password_hash', { length: 255 }).notNull(),
+  // Se incrementa al cambiar/resetear la contraseña: invalida tokens previos.
+  tokenVersion: integer('token_version').default(0).notNull(),
   phone: varchar('phone', { length: 50 }),
   cvFileName: varchar('cv_file_name', { length: 255 }),
   cvMimeType: varchar('cv_mime_type', { length: 100 }),
