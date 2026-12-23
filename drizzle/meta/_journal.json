@@ -183,6 +183,20 @@
       "when": 1798045157812,
       "tag": "0025_add_trigram_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798047422418,
+      "tag": "0026_high_impact_improvements",
+      "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798047445701,
+      "tag": "0027_add_job_search_vector_index",
+      "breakpoints": true
     }
   ]
 }

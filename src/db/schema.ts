@@ -10,6 +10,7 @@ import {
   customType,
   unique,
   index,
+  type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { sql, relations } from 'drizzle-orm';
 
@@ -84,6 +85,16 @@ export const jobs = pgTable(
     publishedAt: timestamp('published_at'),
     deadline: timestamp('deadline'),
     applyUrl: text('apply_url').notNull(),
+    // Huella normalizada (título + institución + ciudad) y URL normalizada
+    // para agrupar la misma vacante publicada en más de una fuente.
+    dedupeKey: varchar('dedupe_key', { length: 64 }),
+    applyUrlKey: varchar('apply_url_key', { length: 64 }),
+    // Apunta a la oferta canónica del grupo; NULL si esta oferta es la
+    // canónica. Se recalcula al terminar cada scraping.
+    canonicalJobId: integer('canonical_job_id').references(
+      (): AnyPgColumn => jobs.id,
+      { onDelete: 'set null' },
+    ),
     isActive: boolean('is_active').default(true).notNull(),
     scrapedAt: timestamp('scraped_at').defaultNow().notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -134,6 +145,9 @@ export const jobs = pgTable(
       'gin',
       sql`immutable_unaccent(${t.requirements}) gin_trgm_ops`,
     ),
+    index('jobs_dedupe_key_idx').on(t.dedupeKey),
+    index('jobs_apply_url_key_idx').on(t.applyUrlKey),
+    index('jobs_canonical_job_id_idx').on(t.canonicalJobId),
   ],
 );
 
@@ -164,6 +178,18 @@ export const candidates = pgTable('candidates', {
   resetTokenExpiresAt: timestamp('reset_token_expires_at'),
   notifyByEmail: boolean('notify_by_email').notNull().default(true),
   notifyByTelegram: boolean('notify_by_telegram').notNull().default(false),
+  // Frecuencia del dígesto por correo: 'instant' (cada scraping) o 'weekly'.
+  digestFrequency: varchar('digest_frequency', { length: 20 })
+    .notNull()
+    .default('instant'),
+  // Verificación del correo para activar alertas y recibir avisos.
+  emailVerifiedAt: timestamp('email_verified_at'),
+  emailVerifyTokenHash: varchar('email_verify_token_hash', { length: 64 }),
+  emailVerifyTokenExpiresAt: timestamp('email_verify_token_expires_at'),
+  // Token aleatorio para la baja de correos (enlace List-Unsubscribe).
+  unsubscribeToken: varchar('unsubscribe_token', { length: 64 }),
+  // Fecha de un rebote duro o queja: deja de enviarse correo a esta cuenta.
+  emailSuppressedAt: timestamp('email_suppressed_at'),
   telegramChatId: varchar('telegram_chat_id', { length: 32 }),
   telegramLinkToken: varchar('telegram_link_token', { length: 64 }),
   telegramLinkTokenExpiresAt: timestamp('telegram_link_token_expires_at'),
@@ -182,6 +208,8 @@ export const candidates = pgTable('candidates', {
     index('candidates_telegram_link_token_idx').on(t.telegramLinkToken),
     index('candidates_telegram_chat_id_idx').on(t.telegramChatId),
     index('candidates_acquisition_source_idx').on(t.acquisitionSource),
+    index('candidates_email_verify_token_idx').on(t.emailVerifyTokenHash),
+    index('candidates_unsubscribe_token_idx').on(t.unsubscribeToken),
   ],
 );
 
