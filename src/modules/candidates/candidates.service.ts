@@ -319,19 +319,18 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
   }
 
   async getCv(id: number): Promise<CvFile | null> {
-    const candidate = await this.findOrThrow(id);
-    if (
-      !candidate.cvData ||
-      !candidate.cvFileName ||
-      !candidate.cvMimeType
-    ) {
+    const cv = await this.candidatesRepository.findCvById(id);
+    if (!cv) {
+      throw new NotFoundException('Postulante no encontrado');
+    }
+    if (!cv.cvData || !cv.cvFileName || !cv.cvMimeType) {
       return null;
     }
     return {
-      fileName: candidate.cvFileName,
-      mimeType: candidate.cvMimeType,
-      sizeBytes: candidate.cvSizeBytes ?? candidate.cvData.length,
-      data: Buffer.from(candidate.cvData),
+      fileName: cv.cvFileName,
+      mimeType: cv.cvMimeType,
+      sizeBytes: cv.cvSizeBytes ?? cv.cvData.length,
+      data: Buffer.from(cv.cvData),
     };
   }
 

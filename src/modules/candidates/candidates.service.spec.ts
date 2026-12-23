@@ -198,6 +198,50 @@ describe('CandidatesService — recuperación de contraseña', () => {
   });
 });
 
+describe('CandidatesService — descarga de CV', () => {
+  it('devuelve el archivo cuando el postulante tiene CV', async () => {
+    const data = Buffer.from('%PDF-1.7 contenido');
+    const service = buildService({
+      findCvById: () =>
+        Promise.resolve({
+          cvFileName: 'cv.pdf',
+          cvMimeType: 'application/pdf',
+          cvSizeBytes: data.length,
+          cvData: new Uint8Array(data),
+        }),
+    });
+
+    const cv = await service.getCv(1);
+
+    expect(cv?.fileName).toBe('cv.pdf');
+    expect(cv?.mimeType).toBe('application/pdf');
+    expect(cv?.sizeBytes).toBe(data.length);
+    expect(cv?.data.equals(data)).toBe(true);
+  });
+
+  it('devuelve null si el postulante no tiene CV', async () => {
+    const service = buildService({
+      findCvById: () =>
+        Promise.resolve({
+          cvFileName: null,
+          cvMimeType: null,
+          cvSizeBytes: null,
+          cvData: null,
+        }),
+    });
+
+    expect(await service.getCv(1)).toBeNull();
+  });
+
+  it('lanza NotFound si el postulante no existe', async () => {
+    const service = buildService({
+      findCvById: () => Promise.resolve(undefined),
+    });
+
+    await expect(service.getCv(99)).rejects.toThrow(NotFoundException);
+  });
+});
+
 describe('CandidatesService — atribución del registro', () => {
   type CreateData = Parameters<CandidatesRepository['create']>[0];
 

@@ -301,7 +301,8 @@ export class AlertsRepository {
     const matches = await this.db.query.alertMatches.findMany({
       where: isNull(schema.alertMatches.notifiedAt),
       with: {
-        alert: { with: { candidate: true } },
+        // `cvData` se excluye: el notificador solo usa nombre, correo y canales.
+        alert: { with: { candidate: { columns: { cvData: false } } } },
         job: { with: { source: true } },
       },
       orderBy: (m, { asc }) => [asc(m.matchedAt)],

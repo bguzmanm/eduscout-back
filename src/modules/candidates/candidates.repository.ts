@@ -1,10 +1,23 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq, sql } from 'drizzle-orm';
+import { eq, getTableColumns, sql } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { DRIZZLE_PROVIDER } from '../database/database.module';
 import * as schema from '../../db/schema';
 
 type CandidateRow = typeof schema.candidates.$inferSelect;
+
+// Todas las columnas salvo `cvData`: el PDF no debe viajar en cada consulta.
+const { cvData, ...CANDIDATE_COLUMNS } = getTableColumns(schema.candidates);
+void cvData;
+
+export type CandidateWithoutCv = Omit<CandidateRow, 'cvData'>;
+
+export interface CandidateCvRow {
+  cvFileName: string | null;
+  cvMimeType: string | null;
+  cvSizeBytes: number | null;
+  cvData: Uint8Array | null;
+}
 
 export interface CvFile {
   fileName: string;
@@ -20,54 +33,70 @@ export class CandidatesRepository {
     private readonly db: PostgresJsDatabase<typeof schema>,
   ) {}
 
-  async findByEmail(email: string): Promise<CandidateRow | undefined> {
-    return this.db.query.candidates.findFirst({
-      where: eq(schema.candidates.email, email),
-    });
+  private async findOne(
+    where: ReturnType<typeof eq>,
+  ): Promise<CandidateWithoutCv | undefined> {
+    const [candidate] = await this.db
+      .select(CANDIDATE_COLUMNS)
+      .from(schema.candidates)
+      .where(where)
+      .limit(1);
+    return candidate;
   }
 
-  async findById(id: number): Promise<CandidateRow | undefined> {
-    return this.db.query.candidates.findFirst({
-      where: eq(schema.candidates.id, id),
-    });
+  async findByEmail(email: string): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.email, email));
+  }
+
+  async findById(id: number): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.id, id));
   }
 
   async findByResetTokenHash(
     resetTokenHash: string,
-  ): Promise<CandidateRow | undefined> {
-    return this.db.query.candidates.findFirst({
-      where: eq(schema.candidates.resetTokenHash, resetTokenHash),
-    });
+  ): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.resetTokenHash, resetTokenHash));
   }
 
   async findByTelegramLinkToken(
     token: string,
-  ): Promise<CandidateRow | undefined> {
-    return this.db.query.candidates.findFirst({
-      where: eq(schema.candidates.telegramLinkToken, token),
-    });
+  ): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.telegramLinkToken, token));
   }
 
   async findByTelegramChatId(
     chatId: string,
-  ): Promise<CandidateRow | undefined> {
-    return this.db.query.candidates.findFirst({
-      where: eq(schema.candidates.telegramChatId, chatId),
-    });
+  ): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.telegramChatId, chatId));
+  }
+
+  /** Única consulta que trae el PDF: se usa solo al descargar el CV. */
+  async findCvById(id: number): Promise<CandidateCvRow | undefined> {
+    const [cv] = await this.db
+      .select({
+        cvFileName: schema.candidates.cvFileName,
+        cvMimeType: schema.candidates.cvMimeType,
+        cvSizeBytes: schema.candidates.cvSizeBytes,
+        cvData: schema.candidates.cvData,
+      })
+      .from(schema.candidates)
+      .where(eq(schema.candidates.id, id))
+      .limit(1);
+    return cv;
   }
 
   async setTelegramLinkToken(
     id: number,
     token: string,
     expiresAt: Date,
-  ): Promise<CandidateRow> {
+  ): Promise<CandidateWithoutCv> {
     return this.update(id, {
       telegramLinkToken: token,
       telegramLinkTokenExpiresAt: expiresAt,
     });
   }
 
-  async linkTelegram(id: number, chatId: string): Promise<CandidateRow> {
+  async linkTelegram(id: number, chatId: string): Promise<CandidateWithoutCv> {
     return this.update(id, {
       telegramChatId: chatId,
       notifyByTelegram: true,
@@ -76,7 +105,7 @@ export class CandidatesRepository {
     });
   }
 
-  async unlinkTelegram(id: number): Promise<CandidateRow> {
+  async unlinkTelegram(id: number): Promise<CandidateWithoutCv> {
     return this.update(id, {
       telegramChatId: null,
       notifyByTelegram: false,
@@ -91,23 +120,23 @@ export class CandidatesRepository {
     acquisitionMedium?: string | null;
     acquisitionCampaign?: string | null;
     acquisitionReferrer?: string | null;
-  }): Promise<CandidateRow> {
+  }): Promise<CandidateWithoutCv> {
     const [candidate] = await this.db
       .insert(schema.candidates)
       .values(data)
-      .returning();
+      .returning(CANDIDATE_COLUMNS);
     return candidate;
   }
 
   async update(
     id: number,
     data: Partial<typeof schema.candidates.$inferInsert>,
-  ): Promise<CandidateRow> {
+  ): Promise<CandidateWithoutCv> {
     const [candidate] = await this.db
       .update(schema.candidates)
       .set({ ...data, updatedAt: new Date() })
       .where(eq(schema.candidates.id, id))
-      .returning();
+      .returning(CANDIDATE_COLUMNS);
     return candidate;
   }
 
@@ -119,7 +148,7 @@ export class CandidatesRepository {
     id: number,
     passwordHash: string,
     options: { clearResetToken?: boolean } = {},
-  ): Promise<CandidateRow> {
+  ): Promise<CandidateWithoutCv> {
     const [candidate] = await this.db
       .update(schema.candidates)
       .set({
@@ -131,11 +160,11 @@ export class CandidatesRepository {
           : {}),
       })
       .where(eq(schema.candidates.id, id))
-      .returning();
+      .returning(CANDIDATE_COLUMNS);
     return candidate;
   }
 
-  async saveCv(id: number, cv: CvFile): Promise<CandidateRow> {
+  async saveCv(id: number, cv: CvFile): Promise<CandidateWithoutCv> {
     const [candidate] = await this.db
       .update(schema.candidates)
       .set({
@@ -148,7 +177,7 @@ export class CandidatesRepository {
         updatedAt: new Date(),
       })
       .where(eq(schema.candidates.id, id))
-      .returning();
+      .returning(CANDIDATE_COLUMNS);
     return candidate;
   }
 }
