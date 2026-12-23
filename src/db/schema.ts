@@ -9,8 +9,9 @@ import {
   jsonb,
   customType,
   unique,
+  index,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { sql, relations } from 'drizzle-orm';
 
 const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
   dataType() {
@@ -88,7 +89,52 @@ export const jobs = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (t) => [unique('jobs_source_external_id_unique').on(t.sourceId, t.externalId)],
+  (t) => [
+    unique('jobs_source_external_id_unique').on(t.sourceId, t.externalId),
+    // Listado público: ofertas activas ordenadas por scraping/publicación.
+    index('jobs_active_recent_idx')
+      .on(t.scrapedAt.desc(), t.publishedAt.desc())
+      .where(sql`${t.isActive} = true`),
+    // Listado filtrado por institución, con el mismo orden.
+    index('jobs_source_active_recent_idx')
+      .on(t.sourceId, t.scrapedAt.desc(), t.publishedAt.desc())
+      .where(sql`${t.isActive} = true`),
+    // Filtro por región canónica (igualdad).
+    index('jobs_region_active_idx')
+      .on(t.region)
+      .where(sql`${t.isActive} = true`),
+    // Filtro `fromDate` y fechas de publicación.
+    index('jobs_published_active_idx')
+      .on(t.publishedAt)
+      .where(sql`${t.isActive} = true`),
+    // `deactivateExpired()` busca activas con deadline vencido.
+    index('jobs_deadline_active_idx')
+      .on(t.deadline)
+      .where(sql`${t.isActive} = true`),
+    // Trigram para las búsquedas ILIKE con `immutable_unaccent()` (búsqueda
+    // libre de ofertas y keywords de alertas). `sources` no lleva índice
+    // trigram: tiene pocas filas y el planner siempre la escanea completa.
+    index('jobs_title_trgm_idx').using(
+      'gin',
+      sql`immutable_unaccent(${t.title}) gin_trgm_ops`,
+    ),
+    index('jobs_company_trgm_idx').using(
+      'gin',
+      sql`immutable_unaccent(${t.company}) gin_trgm_ops`,
+    ),
+    index('jobs_department_trgm_idx').using(
+      'gin',
+      sql`immutable_unaccent(${t.department}) gin_trgm_ops`,
+    ),
+    index('jobs_description_trgm_idx').using(
+      'gin',
+      sql`immutable_unaccent(${t.description}) gin_trgm_ops`,
+    ),
+    index('jobs_requirements_trgm_idx').using(
+      'gin',
+      sql`immutable_unaccent(${t.requirements}) gin_trgm_ops`,
+    ),
+  ],
 );
 
 export const jobsRelations = relations(jobs, ({ one, many }) => ({
@@ -129,7 +175,15 @@ export const candidates = pgTable('candidates', {
   acquisitionReferrer: varchar('acquisition_referrer', { length: 255 }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+  },
+  (t) => [
+    // Búsquedas de login/reset/vinculación de Telegram y agrupación de atribución.
+    index('candidates_reset_token_hash_idx').on(t.resetTokenHash),
+    index('candidates_telegram_link_token_idx').on(t.telegramLinkToken),
+    index('candidates_telegram_chat_id_idx').on(t.telegramChatId),
+    index('candidates_acquisition_source_idx').on(t.acquisitionSource),
+  ],
+);
 
 export const candidatesRelations = relations(candidates, ({ many }) => ({
   alerts: many(alerts),
@@ -149,7 +203,9 @@ export const alerts = pgTable('alerts', {
   isActive: boolean('is_active').default(true).notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
-});
+  },
+  (t) => [index('alerts_candidate_id_idx').on(t.candidateId)],
+);
 
 export const alertsRelations = relations(alerts, ({ one, many }) => ({
   candidate: one(candidates, {
@@ -172,7 +228,15 @@ export const alertMatches = pgTable(
     matchedAt: timestamp('matched_at').defaultNow().notNull(),
     notifiedAt: timestamp('notified_at'),
   },
-  (t) => [unique('alert_matches_alert_job_unique').on(t.alertId, t.jobId)],
+  (t) => [
+    // La unique (alert_id, job_id) ya cubre las búsquedas por alerta.
+    unique('alert_matches_alert_job_unique').on(t.alertId, t.jobId),
+    index('alert_matches_job_id_idx').on(t.jobId),
+    // `findUnnotifiedMatches()`: pendientes de notificar, por fecha de match.
+    index('alert_matches_unnotified_idx')
+      .on(t.matchedAt)
+      .where(sql`${t.notifiedAt} is null`),
+  ],
 );
 
 export const alertMatchesRelations = relations(alertMatches, ({ one }) => ({
@@ -198,7 +262,11 @@ export const savedJobs = pgTable(
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (t) => [unique('saved_jobs_candidate_job_unique').on(t.candidateId, t.jobId)],
+  (t) => [
+    // La unique (candidate_id, job_id) ya cubre las búsquedas por postulante.
+    unique('saved_jobs_candidate_job_unique').on(t.candidateId, t.jobId),
+    index('saved_jobs_job_id_idx').on(t.jobId),
+  ],
 );
 
 export const savedJobsRelations = relations(savedJobs, ({ one }) => ({
