@@ -71,6 +71,8 @@ function toTsQuery(term: string): string {
 export interface JobSearchTerms {
   /** Términos limpios, en el orden original. */
   terms: string[];
+  /** OR de variantes y sinónimos por término, en el mismo orden que `terms`. */
+  termQueries: string[];
   /** Consulta completa con AND entre términos y OR entre sinónimos. */
   tsQuery: string;
 }
@@ -85,7 +87,7 @@ export function buildJobSearchTerms(q: string): JobSearchTerms {
     ),
   ];
 
-  const groups = terms.map((term) => {
+  const termQueries = terms.map((term) => {
     const variants = [
       term,
       ...(SEARCH_SYNONYMS[term] ?? []).map(cleanTerm).filter(Boolean),
@@ -93,7 +95,7 @@ export function buildJobSearchTerms(q: string): JobSearchTerms {
     return `(${[...new Set(variants)].map((v) => toTsQuery(v)).join(' | ')})`;
   });
 
-  return { terms, tsQuery: groups.join(' & ') };
+  return { terms, termQueries, tsQuery: termQueries.join(' & ') };
 }
 
 /** Consulta parcial (prefijo) y de sinónimos para un solo término. */
@@ -113,13 +115,13 @@ export function buildJobSearchCondition(q: string): {
   condition: SQL | null;
   rank: SQL | null;
 } {
-  const { terms, tsQuery } = buildJobSearchTerms(q);
+  const { terms, termQueries, tsQuery } = buildJobSearchTerms(q);
   if (terms.length === 0) return { condition: null, rank: null };
 
   const vector = buildJobSearchVector();
 
-  const perTerm = terms.map((term) => {
-    const fts = sql`(${vector} @@ to_tsquery('spanish', ${toTsQuery(term)}))`;
+  const perTerm = terms.map((term, index) => {
+    const fts = sql`(${vector} @@ to_tsquery('spanish', ${termQueries[index]}))`;
     const substring = term.length < 3 ? null : buildJobKeywordCondition([term]);
     return substring ? sql`(${fts} OR ${substring})` : fts;
   });

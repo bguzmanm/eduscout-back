@@ -107,6 +107,13 @@ describe('job-search', () => {
     expect(rank!.queryChunks.length).toBeGreaterThan(1);
   });
 
+  it('aplica los sinónimos en la condición FTS, no solo en el ranking', () => {
+    const { condition } = buildJobSearchCondition('computacion biologia');
+    const params = new PgDialect().sqlToQuery(condition!).params;
+    expect(params).toContain('(computacion:* | informatica:* | sistemas:*)');
+    expect(params).toContain('(biologia:*)');
+  });
+
   it('sólo añade el fallback de subcadena con 3 letras o más', () => {
     const sqlOf = (condition: SQL | null) =>
       condition ? new PgDialect().sqlToQuery(condition).sql : '';
