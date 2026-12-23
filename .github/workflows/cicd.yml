@@ -31,6 +31,8 @@ jobs:
           --health-retries 10
     env:
       DATABASE_URL: postgresql://eduscout:eduscout@localhost:5432/eduscout
+      # Habilita los tests de integración contra el Postgres efímero ya migrado.
+      TEST_DATABASE_URL: postgresql://eduscout:eduscout@localhost:5432/eduscout
     steps:
       - uses: actions/checkout@v4
 

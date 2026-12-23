@@ -11,27 +11,17 @@ import {
   lt,
   count,
   isNotNull,
-  or,
-  sql,
   SQL,
   desc,
 } from 'drizzle-orm';
+import { buildJobKeywordCondition } from '../../../common/db/job-keyword-condition';
 import { REGIONS, normalizeRegion } from '../../../common/utils/regions';
 import {
+  escapeLikePattern,
   normalizeRichText,
   normalizeText,
   splitSearchKeywords,
 } from '../../../common/utils/text';
-
-/** Campos cubiertos por la búsqueda libre `q` (incluye la institución). */
-const SEARCH_COLUMNS = [
-  schema.jobs.title,
-  schema.jobs.company,
-  schema.jobs.department,
-  schema.jobs.description,
-  schema.jobs.requirements,
-  schema.sources.name,
-];
 
 /** Columnas de texto de una línea que los adapters scrapean con espacios raros. */
 const SINGLE_LINE_FIELDS = [
@@ -278,18 +268,8 @@ export class JobsRepository {
       // Cada palabra busca por separado: "tecnologia informatica" calza si
       // aparece cualquiera de las dos, igual que las keywords de las alertas.
       const terms = splitSearchKeywords(filters.q);
-      if (terms.length > 0) {
-        conditions.push(
-          or(
-            ...terms.flatMap((term) => {
-              const pattern = `%${term}%`;
-              return SEARCH_COLUMNS.map((column) =>
-                sql`unaccent(${column}) ilike ${pattern}`,
-              );
-            }),
-          )!,
-        );
-      }
+      const keywordCondition = buildJobKeywordCondition(terms);
+      if (keywordCondition) conditions.push(keywordCondition);
     }
 
     if (filters.sourceSlug) {
@@ -301,7 +281,19 @@ export class JobsRepository {
     }
 
     if (filters.region) {
-      conditions.push(ilike(schema.jobs.region!, `%${filters.region}%`));
+      // Las regiones canónicas, alias y ciudades se normalizan a una de las 16
+      // regiones de `jobs.region` y se filtran por igualdad (usa el índice).
+      // Texto no reconocido (p. ej. una región parcial como "Metro") conserva
+      // el comportamiento histórico de subcadena.
+      const region = normalizeRegion(filters.region);
+      conditions.push(
+        region
+          ? eq(schema.jobs.region, region)
+          : ilike(
+              schema.jobs.region,
+              `%${escapeLikePattern(filters.region)}%`,
+            ),
+      );
     }
 
     if (filters.jobType) {

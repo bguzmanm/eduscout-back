@@ -22,6 +22,11 @@ export function splitSearchKeywords(value: string): string[] {
     .filter(Boolean);
 }
 
+/** Escapa comodines de LIKE para que la búsqueda sea siempre literal. */
+export function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, (char) => `\\${char}`);
+}
+
 /**
  * Los HTML de las instituciones vienen llenos de `&nbsp;` y otros espacios
  * "invisibles" (thin space, narrow no-break space, ideographic space). El
