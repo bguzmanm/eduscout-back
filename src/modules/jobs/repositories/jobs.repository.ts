@@ -11,8 +11,10 @@ import {
   lt,
   count,
   isNotNull,
+  sql,
   SQL,
   desc,
+  getTableColumns,
 } from 'drizzle-orm';
 import { buildJobKeywordCondition } from '../../../common/db/job-keyword-condition';
 import { REGIONS, normalizeRegion } from '../../../common/utils/regions';
@@ -156,13 +158,6 @@ export class JobsRepository {
     externalId: string,
     data: JobInput,
   ): Promise<typeof schema.jobs.$inferSelect & { isNew: boolean }> {
-    const existing = await this.db.query.jobs.findFirst({
-      where: and(
-        eq(schema.jobs.sourceId, sourceId),
-        eq(schema.jobs.externalId, externalId),
-      ),
-    });
-
     const clean = sanitizeJobText(data);
 
     // Los adapters scrapean la región como texto libre: se canoniza aquí, que
@@ -178,21 +173,24 @@ export class JobsRepository {
     }
 
     const payload = { ...clean, region };
+    const now = new Date();
 
-    if (existing) {
-      const [updated] = await this.db
-        .update(schema.jobs)
-        .set({ ...payload, scrapedAt: new Date(), updatedAt: new Date() })
-        .where(eq(schema.jobs.id, existing.id))
-        .returning();
-      return { ...updated, isNew: false };
-    }
-
-    const [created] = await this.db
+    // Una sola consulta por oferta: inserta o actualiza según la unique
+    // (source_id, external_id). `xmax = 0` es true solo cuando la fila se
+    // insertó; en un ON CONFLICT DO UPDATE trae el xid de la transacción.
+    const [saved] = await this.db
       .insert(schema.jobs)
       .values({ sourceId, externalId, ...payload } as typeof schema.jobs.$inferInsert)
-      .returning();
-    return { ...created, isNew: true };
+      .onConflictDoUpdate({
+        target: [schema.jobs.sourceId, schema.jobs.externalId],
+        set: { ...payload, scrapedAt: now, updatedAt: now },
+      })
+      .returning({
+        ...getTableColumns(schema.jobs),
+        isNew: sql<boolean>`(xmax = 0)`,
+      });
+
+    return saved;
   }
 
   /**

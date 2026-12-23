@@ -5,6 +5,129 @@ import type { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '../../../db/schema';
 import { JobsRepository } from './jobs.repository';
 
+interface UpsertCall {
+  table: unknown;
+  values: Record<string, unknown> | undefined;
+  conflict: {
+    target: unknown;
+    set: Record<string, unknown>;
+  } | null;
+  returning: Record<string, unknown> | undefined;
+}
+
+function buildRepo(row: Record<string, unknown>) {
+  const call: UpsertCall = {
+    table: undefined,
+    values: undefined,
+    conflict: null,
+    returning: undefined,
+  };
+
+  const db = {
+    insert: (table: unknown) => {
+      call.table = table;
+      return {
+        values: (values: Record<string, unknown>) => {
+          call.values = values;
+          return {
+            onConflictDoUpdate: (config: {
+              target: unknown;
+              set: Record<string, unknown>;
+            }) => {
+              call.conflict = config;
+              return {
+                returning: (fields: Record<string, unknown>) => {
+                  call.returning = fields;
+                  return Promise.resolve([row]);
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  } as unknown as PostgresJsDatabase<typeof schema>;
+
+  return { repo: new JobsRepository(db), call };
+}
+
+describe('JobsRepository.upsert', () => {
+  it('inserta o actualiza con una sola consulta (onConflictDoUpdate)', async () => {
+    const row = { id: 1, title: 'Profesor', isNew: true };
+    const { repo, call } = buildRepo(row);
+
+    const result = await repo.upsert(3, 'EXT-1', {
+      title: 'Profesor',
+      applyUrl: 'https://example.cl/oferta/1',
+      region: 'Metropolitana',
+    });
+
+    expect(result).toMatchObject({ id: 1, title: 'Profesor', isNew: true });
+    expect(call.table).toBe(schema.jobs);
+    expect(call.values).toMatchObject({
+      sourceId: 3,
+      externalId: 'EXT-1',
+      title: 'Profesor',
+      region: 'Metropolitana',
+    });
+    expect(call.conflict?.target).toEqual([
+      schema.jobs.sourceId,
+      schema.jobs.externalId,
+    ]);
+    // El update conserva los campos nuevos y refresca las fechas de scraping.
+    expect(call.conflict?.set.title).toBe('Profesor');
+    expect(call.conflict?.set.scrapedAt).toBeInstanceOf(Date);
+    expect(call.conflict?.set.updatedAt).toBe(call.conflict?.set.scrapedAt);
+    // `isNew` se calcula en SQL (xmax = 0), no en una consulta previa.
+    expect(call.returning && 'isNew' in call.returning).toBe(true);
+  });
+
+  it('normaliza el texto y deduce la región desde la ubicación', async () => {
+    const { repo, call } = buildRepo({ id: 1, isNew: true });
+
+    await repo.upsert(3, 'EXT-2', {
+      title: 'Profesor\u00a0de\u00a0Biología   Celular',
+      location: 'La Serena, Coquimbo',
+      description: 'Línea 1\n\n\n\nLínea 2\u00a0de\u00a0prueba',
+      applyUrl: 'https://example.cl/oferta/2',
+    });
+
+    expect(call.values?.title).toBe('Profesor de Biología Celular');
+    expect(call.values?.region).toBe('Coquimbo');
+    expect(call.conflict?.set.region).toBe('Coquimbo');
+    expect(call.values?.description).toBe('Línea 1\n\nLínea 2 de prueba');
+  });
+
+  it('la región explícita manda sobre la ubicación', async () => {
+    const { repo, call } = buildRepo({ id: 1, isNew: false });
+
+    const result = await repo.upsert(3, 'EXT-3', {
+      title: 'Docente',
+      location: 'La Serena',
+      region: 'Región Metropolitana de Santiago',
+      applyUrl: 'https://example.cl/oferta/3',
+    });
+
+    expect(call.values?.region).toBe('Metropolitana');
+    expect(call.conflict?.set.region).toBe('Metropolitana');
+    expect(result.isNew).toBe(false);
+  });
+
+  it('no pisa la región existente si el adapter no la informa ni hay ubicación reconocible', async () => {
+    const { repo, call } = buildRepo({ id: 1, isNew: false });
+
+    await repo.upsert(3, 'EXT-4', {
+      title: 'Docente',
+      location: 'A distancia',
+      applyUrl: 'https://example.cl/oferta/4',
+    });
+
+    expect('region' in (call.values ?? {})).toBe(true);
+    expect(call.values?.region).toBeUndefined();
+    expect(call.conflict?.set.region).toBeUndefined();
+  });
+});
+
 const dialect = new PgDialect();
 
 /** Arma un repo cuyo `db.select` captura el WHERE de `findAll`. */
