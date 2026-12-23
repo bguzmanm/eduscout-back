@@ -1,7 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Inject } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
-import { eq } from 'drizzle-orm';
+import { desc, eq, lt } from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { DRIZZLE_PROVIDER } from '../database/database.module';
 import { SourcesService } from '../sources/services/sources.service';
@@ -24,6 +25,10 @@ import * as schema from '../../db/schema';
 import { TelegramService, type ScrapingRunReport } from '../telegram/telegram.service';
 import { AlertMatchingService } from '../alerts/alert-matching.service';
 import { AlertNotifierService } from '../alerts/alert-notifier.service';
+import {
+  evaluateScrapingHealth,
+  formatHealthAlert,
+} from './scraping-health';
 
 export interface SourceScrapeResult {
   count: number;
@@ -44,6 +49,7 @@ export interface ScrapingResult {
   status: 'completed' | 'failed';
   runId: number;
   perSource: Record<string, SourceScrapeResult>;
+  healthIssues: string[];
 }
 
 @Injectable()
@@ -56,8 +62,9 @@ export class ScrapingService {
     private readonly telegramService: TelegramService,
     private readonly alertMatchingService: AlertMatchingService,
     private readonly alertNotifierService: AlertNotifierService,
-@Inject(DRIZZLE_PROVIDER)
-  private readonly db: PostgresJsDatabase<typeof schema>,
+    private readonly configService: ConfigService,
+    @Inject(DRIZZLE_PROVIDER)
+    private readonly db: PostgresJsDatabase<typeof schema>,
   ) {}
 
   private getAdapter(
@@ -142,6 +149,13 @@ export class ScrapingService {
         );
       }
 
+      const duplicateUpdates = await this.jobsRepository.reconcileDuplicates();
+      if (duplicateUpdates > 0) {
+        this.logger.log(
+          `${duplicateUpdates} ofertas actualizadas al agrupar duplicados`,
+        );
+      }
+
       const durationMs = Date.now() - startedAt.getTime();
       const hasSources = activeSources.length > 0;
       const allFailed =
@@ -162,6 +176,14 @@ export class ScrapingService {
           perSource: perSourceEntries,
         })
         .where(eq(scrapingRuns.id, runId));
+
+      const healthIssues = await this.evaluateHealth(runId, perSourceEntries);
+      if (healthIssues.length > 0) {
+        this.logger.warn(
+          `Salud del scraping: ${healthIssues.join(' | ')}`,
+        );
+        await this.telegramService.sendMessage(formatHealthAlert(healthIssues));
+      }
 
       const report: ScrapingRunReport = {
         id: runId,
@@ -192,6 +214,7 @@ export class ScrapingService {
         status,
         runId,
         perSource,
+        healthIssues,
       };
     } catch (error) {
       const durationMs = Date.now() - startedAt.getTime();
@@ -240,13 +263,36 @@ export class ScrapingService {
         status: 'failed',
         runId,
         perSource,
+        healthIssues: [],
       };
     }
   }
 
-  private async matchAlertsForRun(startedAt: Date): Promise<void> {
+  private async evaluateHealth(
+    runId: number,
+    current: ScrapingRunSource[],
+  ): Promise<string[]> {
+    if (current.length === 0) return [];
+    const previousRuns = await this.db.query.scrapingRuns.findMany({
+      where: lt(scrapingRuns.id, runId),
+      orderBy: [desc(scrapingRuns.id)],
+      limit: 10,
+    });
+    const dropThreshold = Number(
+      this.configService.get<string>('SCRAPING_HEALTH_DROP_THRESHOLD', '0.5'),
+    );
+    const minBaseline = Number(
+      this.configService.get<string>('SCRAPING_HEALTH_MIN_BASELINE', '4'),
+    );
+    return evaluateScrapingHealth(current, previousRuns, {
+      dropThreshold: Number.isFinite(dropThreshold) ? dropThreshold : 0.5,
+      minBaseline: Number.isFinite(minBaseline) ? minBaseline : 4,
+    });
+  }
+
+  private async matchAlertsForRun(): Promise<void> {
     try {
-      const matched = await this.alertMatchingService.matchNewJobs(startedAt);
+      const matched = await this.alertMatchingService.matchNewJobs();
       if (matched > 0) {
         this.logger.log(`Alertas: ${matched} nuevos matches generados`);
       }
@@ -281,6 +327,7 @@ export class ScrapingService {
     baseUrl: string;
   }): Promise<ScrapingRunSource> {
     const startedAt = Date.now();
+    const sourceStartedAt = new Date();
     const entry: ScrapingRunSource = {
       slug: source.slug,
       name: source.name,
@@ -334,6 +381,7 @@ export class ScrapingService {
               applyUrl: rawJob.applyUrl,
               isActive: true,
             },
+            { sourceName: source.name },
           );
           if (saved.isNew) {
             entry.newCount++;
@@ -344,6 +392,18 @@ export class ScrapingService {
           entry.errorCount++;
           entry.errors.push(
             `Error al guardar oferta ${rawJob.externalId}: ${(error as Error).message}`,
+          );
+        }
+      }
+
+      if (rawJobs.length > 0 && entry.errorCount === 0) {
+        const missing = await this.jobsRepository.deactivateMissingForSource(
+          source.id,
+          sourceStartedAt,
+        );
+        if (missing > 0) {
+          this.logger.log(
+            `${missing} ofertas desaparecidas desactivadas en ${source.name}`,
           );
         }
       }
@@ -379,9 +439,31 @@ export class ScrapingService {
   }
 
   async getLatestReport() {
-    return this.db.query.scrapingRuns.findFirst({
+    const report = await this.db.query.scrapingRuns.findFirst({
       orderBy: (runs, { desc }) => [desc(runs.id)],
     });
+    if (!report) return report;
+    const current = (report.perSource ?? []).map((source) => ({
+      ...source,
+      status: source.status as 'ok' | 'error',
+    }));
+    if (current.length === 0) return { ...report, healthIssues: [] };
+    const previousRuns = await this.db.query.scrapingRuns.findMany({
+      where: lt(scrapingRuns.id, report.id),
+      orderBy: [desc(scrapingRuns.id)],
+      limit: 10,
+    });
+    const dropThreshold = Number(
+      this.configService.get<string>('SCRAPING_HEALTH_DROP_THRESHOLD', '0.5'),
+    );
+    const minBaseline = Number(
+      this.configService.get<string>('SCRAPING_HEALTH_MIN_BASELINE', '4'),
+    );
+    const healthIssues = evaluateScrapingHealth(current, previousRuns, {
+      dropThreshold: Number.isFinite(dropThreshold) ? dropThreshold : 0.5,
+      minBaseline: Number.isFinite(minBaseline) ? minBaseline : 4,
+    });
+    return { ...report, healthIssues };
   }
 
   async getRecentReports(limit = 10) {

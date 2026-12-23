@@ -31,7 +31,9 @@ export class ScrapingController {
   @Get('report')
   @ApiBearerAuth()
   @UseGuards(AdminAuthGuard)
-  @ApiOperation({ summary: 'Obtener el último informe de scraping' })
+  @ApiOperation({
+    summary: 'Obtener el último informe de scraping y sus alertas de salud',
+  })
   @ApiResponse({ status: 401, description: 'No autorizado.' })
   async getLatestReport() {
     return this.scrapingService.getLatestReport();
