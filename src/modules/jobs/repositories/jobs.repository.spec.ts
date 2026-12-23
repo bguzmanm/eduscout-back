@@ -185,8 +185,8 @@ describe('JobsRepository.findAll — búsqueda libre', () => {
     expect(query.sql).toContain('ARRAY(SELECT');
     expect(query.sql).toContain('INNER JOIN "sources"');
     expect(query.sql).toContain(') AND (');
-    expect(query.params).toContain('astrofisica:*');
-    expect(query.params).toContain('cuantica:*');
+    expect(query.params).toContain('(astrofisica:*)');
+    expect(query.params).toContain('(cuantica:*)');
     const patterns = query.params.filter(
       (p) => typeof p === 'string' && p.startsWith('%'),
     );
