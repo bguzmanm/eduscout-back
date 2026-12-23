@@ -1,6 +1,7 @@
 import {
   IsBoolean,
   IsEmail,
+  IsIn,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -114,6 +115,16 @@ export class UpdateCandidateDto {
   @IsOptional()
   @IsBoolean()
   notifyByTelegram?: boolean;
+
+  @ApiProperty({
+    required: false,
+    enum: ['instant', 'weekly'],
+    description:
+      'Frecuencia del resumen de alertas por correo: al instante (cada actualización) o semanal (lunes).',
+  })
+  @IsOptional()
+  @IsIn(['instant', 'weekly'])
+  digestFrequency?: 'instant' | 'weekly';
 }
 
 export class ChangePasswordCandidateDto {
@@ -153,6 +164,14 @@ export class ResetPasswordDto {
   newPassword: string;
 }
 
+export class VerifyEmailDto {
+  @ApiProperty({ description: 'Token de verificación recibido por correo' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(255)
+  token: string;
+}
+
 export class CandidateProfileDto {
   @ApiProperty({ example: 1, description: 'ID del postulante' })
   id: number;
@@ -165,6 +184,19 @@ export class CandidateProfileDto {
 
   @ApiProperty({ example: '+56912345678', nullable: true })
   phone: string | null;
+
+  @ApiProperty({
+    description: 'Si el correo del postulante fue verificado',
+    example: true,
+  })
+  emailVerified: boolean;
+
+  @ApiProperty({
+    description: 'Frecuencia del resumen de alertas',
+    enum: ['instant', 'weekly'],
+    example: 'instant',
+  })
+  digestFrequency: 'instant' | 'weekly';
 
   @ApiProperty({
     description: 'Metadatos del CV adjuntado',

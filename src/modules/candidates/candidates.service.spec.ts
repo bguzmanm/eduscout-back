@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
-import { NotFoundException, UnauthorizedException } from '@nestjs/common';
+import {
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { CandidatesService } from './candidates.service';
 import { hashPassword, verifyPassword } from '../../common/utils/password';
 import type { CandidatesRepository } from './candidates.repository';
@@ -36,6 +39,12 @@ function makeCandidate(overrides: Record<string, unknown> = {}) {
     telegramChatId: null,
     telegramLinkToken: null,
     telegramLinkTokenExpiresAt: null,
+    digestFrequency: 'instant',
+    emailVerifiedAt: null,
+    emailVerifyTokenHash: null,
+    emailVerifyTokenExpiresAt: null,
+    unsubscribeToken: 'unsub-token',
+    emailSuppressedAt: null,
     createdAt: new Date(),
     updatedAt: new Date(),
     ...overrides,
@@ -245,7 +254,10 @@ describe('CandidatesService — descarga de CV', () => {
 describe('CandidatesService — atribución del registro', () => {
   type CreateData = Parameters<CandidatesRepository['create']>[0];
 
-  function buildRegistrationService(created: CreateData[]): CandidatesService {
+  function buildRegistrationService(
+    created: CreateData[],
+    sent: MailSnapshot[] = [],
+  ): CandidatesService {
     return new CandidatesService(
       {
         findByEmail: () => Promise.resolve(undefined),
@@ -257,8 +269,13 @@ describe('CandidatesService — atribución del registro', () => {
       {
         issueCandidateToken: () => ({ token: 'token-sesion' }),
       } as unknown as AuthService,
-      new ConfigService({}),
-      { sendMail: () => Promise.resolve(false) } as unknown as MailerService,
+      new ConfigService({ FRONTEND_URL: 'https://eduscout.cl' }),
+      {
+        sendMail: (message: MailSnapshot) => {
+          sent.push(message);
+          return Promise.resolve(true);
+        },
+      } as unknown as MailerService,
     );
   }
 
@@ -312,6 +329,153 @@ describe('CandidatesService — atribución del registro', () => {
     expect(created[1].acquisitionSource).toHaveLength(100);
     expect(created[1].acquisitionReferrer).toBe('facebook');
   });
+
+  it('crea los tokens de verificación y baja, y envía el correo de verificación', async () => {
+    const created: CreateData[] = [];
+    const sent: MailSnapshot[] = [];
+    const service = buildRegistrationService(created, sent);
+
+    const result = await service.register({
+      name: 'Ana Pérez',
+      email: 'ana@mail.com',
+      password: 'clave-segura-1',
+    });
+
+    expect(created[0].emailVerifyTokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(created[0].unsubscribeToken).toMatch(/^[0-9a-f]{48}$/);
+    expect(
+      new Date(String(created[0].emailVerifyTokenExpiresAt)).getTime(),
+    ).toBeGreaterThan(Date.now());
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toContain('Verifica tu correo');
+    expect(sent[0].html).toContain('https://eduscout.cl/verificar?token=');
+    expect(result.candidate.emailVerified).toBe(false);
+  });
+});
+
+describe('CandidatesService — verificación de correo y baja', () => {
+  it('verifica el correo con un token válido y lo consume', async () => {
+    const token = 'token-verificacion';
+    const candidate = makeCandidate({
+      emailVerifyTokenHash: hashOf(token),
+      emailVerifyTokenExpiresAt: new Date(Date.now() + 60_000),
+    });
+    const updates: RepoUpdateData[] = [];
+
+    const service = buildService({
+      findByEmailVerifyTokenHash: (hash: string) =>
+        Promise.resolve(hash === hashOf(token) ? candidate : undefined),
+      update: (_id: number, data: RepoUpdateData) => {
+        updates.push(data);
+        return Promise.resolve({ ...candidate, ...data });
+      },
+    });
+
+    const result = await service.verifyEmail(token);
+    expect(result.message).toContain('verificado');
+    expect(updates[0].emailVerifiedAt).toBeInstanceOf(Date);
+    expect(updates[0].emailVerifyTokenHash).toBeNull();
+    expect(updates[0].emailSuppressedAt).toBeNull();
+  });
+
+  it('escapa el nombre del postulante en el HTML del correo de verificación', async () => {
+    const sent: MailSnapshot[] = [];
+    const unverified = makeCandidate({ name: '<script>alert("x")</script> Ana' });
+    const service = buildService(
+      {
+        findById: () => Promise.resolve(unverified),
+        update: (_id: number, data: RepoUpdateData) =>
+          Promise.resolve({ ...unverified, ...data }),
+      },
+      {
+        sendMail: (message) => {
+          sent.push(message);
+          return Promise.resolve(true);
+        },
+      },
+      { FRONTEND_URL: 'https://eduscout.cl' },
+    );
+
+    await service.resendVerification(1);
+    expect(sent[0].html).toContain('&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt; Ana');
+    expect(sent[0].html).not.toContain('<script>');
+  });
+
+  it('rechaza tokens de verificación inválidos o expirados', async () => {
+    const token = 'token-vencido';
+    const candidate = makeCandidate({
+      emailVerifyTokenHash: hashOf(token),
+      emailVerifyTokenExpiresAt: new Date(Date.now() - 1000),
+    });
+    const service = buildService({
+      findByEmailVerifyTokenHash: () => Promise.resolve(candidate),
+    });
+
+    await expect(service.verifyEmail(token)).rejects.toThrow(
+      UnauthorizedException,
+    );
+    await expect(service.verifyEmail('otro')).rejects.toThrow(
+      UnauthorizedException,
+    );
+  });
+
+  it('reenvía la verificación solo si el correo sigue pendiente', async () => {
+    const updates: RepoUpdateData[] = [];
+    const sent: MailSnapshot[] = [];
+    const unverified = makeCandidate();
+    const service = buildService(
+      {
+        findById: () => Promise.resolve(unverified),
+        update: (_id: number, data: RepoUpdateData) => {
+          updates.push(data);
+          return Promise.resolve({ ...unverified, ...data });
+        },
+      },
+      {
+        sendMail: (message) => {
+          sent.push(message);
+          return Promise.resolve(true);
+        },
+      },
+      { FRONTEND_URL: 'https://eduscout.cl' },
+    );
+
+    const result = await service.resendVerification(1);
+    expect(result.message).toContain('nuevo enlace');
+    expect(updates[0].emailVerifyTokenHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(sent).toHaveLength(1);
+
+    const verified = makeCandidate({ emailVerifiedAt: new Date() });
+    const verifiedService = buildService(
+      { findById: () => Promise.resolve(verified) },
+      {
+        sendMail: () => {
+          throw new Error('no debe enviar');
+        },
+      },
+    );
+    expect((await verifiedService.resendVerification(1)).message).toContain(
+      'ya está verificado',
+    );
+  });
+
+  it('da de baja los correos con el token y rechaza tokens desconocidos', async () => {
+    const candidate = makeCandidate({ unsubscribeToken: 'baja-ok' });
+    const updates: RepoUpdateData[] = [];
+    const service = buildService({
+      findByUnsubscribeToken: (token: string) =>
+        Promise.resolve(token === 'baja-ok' ? candidate : undefined),
+      update: (_id: number, data: RepoUpdateData) => {
+        updates.push(data);
+        return Promise.resolve({ ...candidate, ...data });
+      },
+    });
+
+    const result = await service.unsubscribe('baja-ok');
+    expect(result.message).toContain('baja');
+    expect(updates[0].notifyByEmail).toBe(false);
+    await expect(service.unsubscribe('otro')).rejects.toThrow(NotFoundException);
+  });
 });
 
 describe('CandidatesService — preferencias y vinculación de Telegram', () => {
@@ -339,6 +503,27 @@ describe('CandidatesService — preferencias y vinculación de Telegram', () => 
       telegram: true,
       telegramLinked: false,
     });
+  });
+
+  it('limpia emailSuppressedAt al reactivar correos desde el perfil', async () => {
+    const suppressed = makeCandidate({
+      notifyByEmail: false,
+      emailSuppressedAt: new Date('2026-12-01T00:00:00Z'),
+    });
+    const captured: RepoUpdateData[] = [];
+
+    const service = buildService({
+      findById: () => Promise.resolve(suppressed),
+      update: (_id: number, data: RepoUpdateData) => {
+        captured.push(data);
+        return Promise.resolve({ ...suppressed, ...data });
+      },
+    });
+
+    const profile = await service.updateProfile(1, { notifyByEmail: true });
+
+    expect(captured[0].emailSuppressedAt).toBeNull();
+    expect(profile.emailSuppressed).toBe(false);
   });
 
   it('genera un enlace de vinculación con el usuario del bot', async () => {

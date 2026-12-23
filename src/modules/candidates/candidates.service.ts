@@ -13,7 +13,16 @@ import { MailerService } from '../mailer/mailer.service';
 import { CandidatesRepository, type CvFile } from './candidates.repository';
 
 const RESET_TOKEN_TTL_MS = 60 * 60 * 1000;
+const EMAIL_VERIFY_TTL_MS = 24 * 60 * 60 * 1000;
 const TELEGRAM_LINK_TTL_MS = 30 * 60 * 1000;
+
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 // Sanea un valor de atribución: recorta, normaliza a minúsculas, quita
 // caracteres de control y limita el largo. Null cuando no aporta información.
@@ -79,12 +88,17 @@ export class CandidatesService {
     }
 
     const passwordHash = await hashPassword(data.password);
+    const verifyToken = randomBytes(32).toString('hex');
     const candidate = await this.candidatesRepository.create({
       name: data.name.trim(),
       email,
       passwordHash,
+      emailVerifyTokenHash: this.hashToken(verifyToken),
+      emailVerifyTokenExpiresAt: new Date(Date.now() + EMAIL_VERIFY_TTL_MS),
+      unsubscribeToken: randomBytes(24).toString('hex'),
       ...this.normalizeAttribution(data),
     });
+    await this.sendVerificationEmail(candidate, verifyToken);
 
     const session = this.authService.issueCandidateToken(
       candidate.id,
@@ -122,6 +136,7 @@ export class CandidatesService {
       phone?: string | null;
       notifyByEmail?: boolean;
       notifyByTelegram?: boolean;
+      digestFrequency?: 'instant' | 'weekly';
     },
   ) {
     const candidate = await this.findOrThrow(id);
@@ -130,8 +145,100 @@ export class CandidatesService {
       phone: data.phone === undefined ? candidate.phone : data.phone,
       notifyByEmail: data.notifyByEmail ?? candidate.notifyByEmail,
       notifyByTelegram: data.notifyByTelegram ?? candidate.notifyByTelegram,
+      digestFrequency: data.digestFrequency ?? candidate.digestFrequency,
+      ...(data.notifyByEmail === true ? { emailSuppressedAt: null } : {}),
     });
     return this.toProfile(updated);
+  }
+
+  async verifyEmail(token: string) {
+    const candidate =
+      await this.candidatesRepository.findByEmailVerifyTokenHash(
+        this.hashToken(token),
+      );
+    if (
+      !candidate ||
+      !candidate.emailVerifyTokenExpiresAt ||
+      candidate.emailVerifyTokenExpiresAt.getTime() < Date.now()
+    ) {
+      throw new UnauthorizedException(
+        'El enlace de verificación es inválido o ha expirado',
+      );
+    }
+
+    await this.candidatesRepository.update(candidate.id, {
+      emailVerifiedAt: new Date(),
+      emailVerifyTokenHash: null,
+      emailVerifyTokenExpiresAt: null,
+      emailSuppressedAt: null,
+    });
+    return {
+      message: 'Correo verificado con éxito. Ya puedes activar tus alertas.',
+    };
+  }
+
+  async resendVerification(id: number) {
+    const candidate = await this.findOrThrow(id);
+    if (candidate.emailVerifiedAt) {
+      return { message: 'Tu correo ya está verificado.' };
+    }
+
+    const verifyToken = randomBytes(32).toString('hex');
+    const updated = await this.candidatesRepository.update(id, {
+      emailVerifyTokenHash: this.hashToken(verifyToken),
+      emailVerifyTokenExpiresAt: new Date(Date.now() + EMAIL_VERIFY_TTL_MS),
+    });
+    await this.sendVerificationEmail(updated, verifyToken);
+    return {
+      message:
+        'Te enviamos un nuevo enlace de verificación. Revisa tu bandeja de entrada y spam.',
+    };
+  }
+
+  async unsubscribe(token: string) {
+    const candidate =
+      await this.candidatesRepository.findByUnsubscribeToken(token);
+    if (!candidate) {
+      throw new NotFoundException('Enlace de baja inválido');
+    }
+    await this.candidatesRepository.update(candidate.id, {
+      notifyByEmail: false,
+    });
+    return {
+      message:
+        'Te dimos de baja de los correos de alertas. Puedes reactivarlos cuando quieras desde tu perfil.',
+    };
+  }
+
+  private async sendVerificationEmail(
+    candidate: { name: string; email: string },
+    token: string,
+  ) {
+    const frontendUrl = this.configService
+      .get<string>('FRONTEND_URL', 'http://localhost:3000')
+      .replace(/\/$/, '');
+    const verifyUrl = `${frontendUrl}/verificar?token=${token}`;
+    const safeName = escapeHtml(candidate.name);
+    const html = `<p>Hola ${safeName},</p>
+<p>Gracias por crear tu cuenta en <strong>EduScout</strong>, el buscador chileno de cargos docentes y concursos académicos.</p>
+<p>Confirma tu correo electrónico para poder activar alertas y recibir avisos de nuevas ofertas <strong>(enlace válido por 24 horas)</strong>:</p>
+<p><a href="${verifyUrl}">Verificar mi correo</a></p>
+<p>Si el botón no funciona, copia y pega esta dirección en tu navegador:</p>
+<p>${verifyUrl}</p>
+<p>Si no creaste esta cuenta, ignora este mensaje.</p>
+<p>— Equipo EduScout · eduscout.cl</p>`;
+    const text = `Hola ${candidate.name},\n\nGracias por crear tu cuenta en EduScout.\n\nConfirma tu correo electrónico para activar alertas y recibir avisos de nuevas ofertas (enlace válido por 24 horas):\n\n${verifyUrl}\n\nSi no creaste esta cuenta, ignora este mensaje.\n\n— Equipo EduScout · eduscout.cl`;
+    const sent = await this.mailerService.sendMail({
+      to: candidate.email,
+      subject: 'Verifica tu correo — EduScout',
+      html,
+      text,
+    });
+    if (!sent) {
+      this.logger.warn(
+        `No se pudo enviar el correo de verificación a ${candidate.email}`,
+      );
+    }
   }
 
   async createTelegramLink(id: number) {
@@ -237,7 +344,8 @@ export class CandidatesService {
       'http://localhost:3000',
     );
     const resetUrl = `${frontendUrl.replace(/\/$/, '')}/recuperar?token=${resetToken}`;
-    const html = `<p>Hola ${candidate.name},</p>
+    const safeName = escapeHtml(candidate.name);
+    const html = `<p>Hola ${safeName},</p>
 <p>Recibimos una solicitud para restablecer la contraseña de tu cuenta en <strong>EduScout</strong>, el buscador chileno de cargos docentes y concursos académicos.</p>
 <p>Este enlace permite crear una contraseña nueva <strong>(válido por 60 minutos)</strong>:</p>
 <p><a href="${resetUrl}">Restablecer mi contraseña</a></p>
@@ -297,6 +405,10 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
   }
 
   private hashResetToken(token: string): string {
+    return this.hashToken(token);
+  }
+
+  private hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }
 
@@ -358,6 +470,9 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
     notifyByEmail: boolean;
     notifyByTelegram: boolean;
     telegramChatId: string | null;
+    emailVerifiedAt?: Date | null;
+    emailSuppressedAt?: Date | null;
+    digestFrequency?: string | null;
     createdAt: Date;
     updatedAt: Date;
   }) {
@@ -366,6 +481,10 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
       name: candidate.name,
       email: candidate.email,
       phone: candidate.phone,
+      emailVerified: Boolean(candidate.emailVerifiedAt),
+      emailSuppressed: Boolean(candidate.emailSuppressedAt),
+      digestFrequency:
+        candidate.digestFrequency === 'weekly' ? 'weekly' : 'instant',
       cv: {
         fileName: candidate.cvFileName,
         mimeType: candidate.cvMimeType,

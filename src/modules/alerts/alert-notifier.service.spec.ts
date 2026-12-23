@@ -10,6 +10,7 @@ interface MailSnapshot {
   subject: string;
   html: string;
   text: string;
+  headers?: Record<string, string>;
 }
 
 interface TelegramSnapshot {
@@ -24,6 +25,10 @@ const defaultCandidate = {
   notifyByEmail: true,
   notifyByTelegram: false,
   telegramChatId: null,
+  emailVerifiedAt: new Date('2026-01-01T00:00:00Z'),
+  emailSuppressedAt: null,
+  unsubscribeToken: 'tok-baja-123',
+  digestFrequency: 'instant',
 };
 
 function makeMatch(overrides: Record<string, unknown> = {}) {
@@ -126,6 +131,10 @@ describe('AlertNotifierService — notificaciones por correo', () => {
     expect(sent[0].html).toContain('Docencia matemáticas RM');
     expect(sent[0].html).toContain('Concursos con concursar.cl');
     expect(sent[0].text).toContain('U de Chile');
+    expect(sent[0].headers?.['List-Unsubscribe']).toContain(
+      '/api/candidates/unsubscribe/tok-baja-123',
+    );
+    expect(sent[0].html).toContain('/baja?token=tok-baja-123');
     expect(marked).toEqual([11, 12, 13]);
   });
 
@@ -202,6 +211,152 @@ describe('AlertNotifierService — notificaciones por correo', () => {
 
     expect(count).toBe(0);
     expect(consulted).toBe(false);
+  });
+
+  it('no envía correo si el correo no está verificado', async () => {
+    const matches = [
+      makeMatch({
+        alert: {
+          id: 1,
+          name: 'Docencia',
+          candidate: { ...defaultCandidate, emailVerifiedAt: null },
+        },
+      }),
+    ];
+    const sent: MailSnapshot[] = [];
+    const marked: number[] = [];
+
+    const service = buildService(
+      {
+        findUnnotifiedMatches: () => Promise.resolve(matches),
+        markNotified: (ids: number[]) => {
+          marked.push(...ids);
+          return Promise.resolve();
+        },
+      },
+      {
+        sendMail: (message) => {
+          sent.push(message);
+          return Promise.resolve(true);
+        },
+      },
+    );
+
+    expect(await service.notifyUnnotified()).toBe(0);
+    expect(sent).toHaveLength(0);
+    expect(marked).toEqual([]);
+  });
+
+  it('no envía correo si la dirección fue suprimida por rebote', async () => {
+    const matches = [
+      makeMatch({
+        alert: {
+          id: 1,
+          name: 'Docencia',
+          candidate: {
+            ...defaultCandidate,
+            emailSuppressedAt: new Date(),
+          },
+        },
+      }),
+    ];
+    const sent: MailSnapshot[] = [];
+
+    const service = buildService(
+      {
+        findUnnotifiedMatches: () => Promise.resolve(matches),
+        markNotified: () => Promise.resolve(),
+      },
+      {
+        sendMail: (message) => {
+          sent.push(message);
+          return Promise.resolve(true);
+        },
+      },
+    );
+
+    expect(await service.notifyUnnotified()).toBe(0);
+    expect(sent).toHaveLength(0);
+  });
+
+  it('posterga a los postulantes con resumen semanal y los envía en modo weekly', async () => {
+    const matches = [
+      makeMatch({
+        alert: {
+          id: 1,
+          name: 'Docencia',
+          candidate: { ...defaultCandidate, digestFrequency: 'weekly' },
+        },
+      }),
+    ];
+    const sent: string[] = [];
+    const marked: number[] = [];
+
+    const service = buildService(
+      {
+        findUnnotifiedMatches: () => Promise.resolve(matches),
+        markNotified: (ids: number[]) => {
+          marked.push(...ids);
+          return Promise.resolve();
+        },
+      },
+      {
+        sendMail: (message) => {
+          sent.push(message.to);
+          return Promise.resolve(true);
+        },
+      },
+    );
+
+    expect(await service.notifyUnnotified()).toBe(0);
+    expect(sent).toEqual([]);
+    expect(marked).toEqual([]);
+
+    expect(await service.notifyUnnotified({ mode: 'weekly' })).toBe(1);
+    expect(sent).toEqual(['roberto@mail.com']);
+    expect(marked).toEqual([11]);
+  });
+
+  it('no posterga Telegram al lunes si el correo no está activo aunque la frecuencia sea weekly', async () => {
+    const matches = [
+      makeMatch({
+        alert: {
+          id: 1,
+          name: 'Docencia',
+          candidate: {
+            ...defaultCandidate,
+            notifyByEmail: false,
+            notifyByTelegram: true,
+            telegramChatId: '12345',
+            digestFrequency: 'weekly',
+          },
+        },
+      }),
+    ];
+    const telegrams: TelegramSnapshot[] = [];
+    const marked: number[] = [];
+
+    const service = buildService(
+      {
+        findUnnotifiedMatches: () => Promise.resolve(matches),
+        markNotified: (ids: number[]) => {
+          marked.push(...ids);
+          return Promise.resolve();
+        },
+      },
+      { isConfigured: true },
+      {
+        isConfigured: true,
+        sendToChat: (chatId, text) => {
+          telegrams.push({ chatId, text });
+          return Promise.resolve(true);
+        },
+      },
+    );
+
+    expect(await service.notifyUnnotified({ mode: 'instant' })).toBe(1);
+    expect(telegrams).toHaveLength(1);
+    expect(marked).toEqual([11]);
   });
 
   it('no marca como notificados los envíos que fallan', async () => {

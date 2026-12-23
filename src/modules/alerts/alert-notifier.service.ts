@@ -24,7 +24,15 @@ interface DigestCandidate {
   notifyByEmail: boolean;
   notifyByTelegram: boolean;
   telegramChatId: string | null;
+  emailVerifiedAt: Date | null;
+  emailSuppressedAt: Date | null;
+  unsubscribeToken: string | null;
+  digestFrequency: string;
   alerts: DigestAlert[];
+}
+
+export interface NotifyOptions {
+  mode?: 'instant' | 'weekly';
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -63,7 +71,8 @@ export class AlertNotifierService {
     private readonly configService: ConfigService,
   ) {}
 
-  async notifyUnnotified(): Promise<number> {
+  async notifyUnnotified(options: NotifyOptions = {}): Promise<number> {
+    const mode = options.mode ?? 'instant';
     if (
       this.configService.get<string>('ALERTS_NOTIFY_ENABLED', 'true') === 'false'
     ) {
@@ -101,16 +110,29 @@ export class AlertNotifierService {
     for (const digest of digests) {
       if (sentCount >= maxPerRun) break;
 
-      const totalOffers = digest.alerts.reduce(
-        (acc, alert) => acc + alert.jobs.length,
-        0,
-      );
-
-      const wantsEmail = digest.notifyByEmail && this.mailerService.isConfigured;
+      const wantsEmail =
+        digest.notifyByEmail &&
+        Boolean(digest.emailVerifiedAt) &&
+        !digest.emailSuppressedAt &&
+        this.mailerService.isConfigured;
       const wantsTelegram =
         digest.notifyByTelegram &&
         Boolean(digest.telegramChatId) &&
         this.telegramService.isConfigured;
+
+      // La frecuencia semanal aplica al correo. Si el postulante solo usa
+      // Telegram (o el correo no es elegible), se envía al instante; si ambos
+      // canales están activos con resumen semanal, se envían juntos el lunes
+      // porque `alert_matches` guarda un único `notified_at`.
+      const deferForWeeklyEmail =
+        digest.digestFrequency === 'weekly' && wantsEmail;
+      if (deferForWeeklyEmail && mode !== 'weekly') continue;
+      if (!deferForWeeklyEmail && mode === 'weekly') continue;
+
+      const totalOffers = digest.alerts.reduce(
+        (acc, alert) => acc + alert.jobs.length,
+        0,
+      );
 
       if (!wantsEmail && !wantsTelegram) {
         this.logger.warn(
@@ -179,6 +201,10 @@ export class AlertNotifierService {
           notifyByEmail: boolean;
           notifyByTelegram: boolean;
           telegramChatId: string | null;
+          emailVerifiedAt: Date | null;
+          emailSuppressedAt: Date | null;
+          unsubscribeToken: string | null;
+          digestFrequency: string;
         };
       };
       job: {
@@ -202,6 +228,10 @@ export class AlertNotifierService {
           notifyByEmail: match.alert.candidate.notifyByEmail,
           notifyByTelegram: match.alert.candidate.notifyByTelegram,
           telegramChatId: match.alert.candidate.telegramChatId,
+          emailVerifiedAt: match.alert.candidate.emailVerifiedAt,
+          emailSuppressedAt: match.alert.candidate.emailSuppressedAt,
+          unsubscribeToken: match.alert.candidate.unsubscribeToken,
+          digestFrequency: match.alert.candidate.digestFrequency ?? 'instant',
           alerts: [],
         };
         byCandidate.set(match.alert.candidate.id, digest);
@@ -232,9 +262,22 @@ export class AlertNotifierService {
     digest: DigestCandidate,
     totalOffers: number,
     frontendUrl: string,
-  ): { to: string; subject: string; html: string; text: string } {
+  ): {
+    to: string;
+    subject: string;
+    html: string;
+    text: string;
+    headers: Record<string, string>;
+  } {
     const offersWord = totalOffers === 1 ? 'oferta nueva' : `${totalOffers} ofertas nuevas`;
     const subject = `EduScout: ${offersWord} que calzan con tus alertas`;
+    const baseUrl = frontendUrl.replace(/\/$/, '');
+    const unsubscribeUrl = digest.unsubscribeToken
+      ? `${baseUrl}/baja?token=${encodeURIComponent(digest.unsubscribeToken)}`
+      : `${baseUrl}/perfil?tab=alertas`;
+    const oneClickUnsubscribeUrl = digest.unsubscribeToken
+      ? `${baseUrl}/api/candidates/unsubscribe/${encodeURIComponent(digest.unsubscribeToken)}`
+      : unsubscribeUrl;
 
     const alertBlocks = digest.alerts
       .map((alert) => {
@@ -242,12 +285,12 @@ export class AlertNotifierService {
           .map((job) => {
             const title = escapeHtml(job.title);
             const meta = escapeHtml(jobMeta(job));
-            return `<li><a href="${frontendUrl}/ofertas/${job.id}">${title}</a><span style="color:#666"> — ${meta}</span></li>`;
+            return `<li><a href="${baseUrl}/ofertas/${job.id}">${title}</a><span style="color:#666"> — ${meta}</span></li>`;
           })
           .join('');
 
         const itemsText = alert.jobs
-          .map((job) => `  - ${job.title} (${jobMeta(job)})\n    ${frontendUrl}/ofertas/${job.id}`)
+          .map((job) => `  - ${job.title} (${jobMeta(job)})\n    ${baseUrl}/ofertas/${job.id}`)
           .join('\n');
 
         return {
@@ -261,8 +304,8 @@ export class AlertNotifierService {
     const html = `<p>Hola ${escapeHtml(digest.name)},</p>
 <p>En <strong>EduScout</strong> encontramos <strong>${offersWord}</strong> que calzan con tus alertas:</p>
 ${alertBlocks.map((b) => b.html).join('\n')}
-<p><a href="${frontendUrl}/alertas">Revisar mis alertas en EduScout</a></p>
-<p>Para dejar de recibir estos correos, puedes pausar o eliminar tus alertas en EduScout.</p>
+<p><a href="${baseUrl}/alertas">Revisar mis alertas en EduScout</a></p>
+<p>Para dejar de recibir estos correos, puedes <a href="${unsubscribeUrl}">darte de baja de las alertas por correo</a> o pausar tus alertas en EduScout.</p>
 <p>— Equipo EduScout · eduscout.cl</p>`;
 
     const text = `Hola ${digest.name},
@@ -270,9 +313,9 @@ ${alertBlocks.map((b) => b.html).join('\n')}
 En EduScout encontramos ${offersWord} que calzan con tus alertas:
 
 ${alertBlocks.map((b) => b.text).join('\n')}
-Revisa tus alertas en: ${frontendUrl}/alertas
+Revisa tus alertas en: ${baseUrl}/alertas
 
-Para dejar de recibir estos correos, pausa o elimina tus alertas en EduScout.
+Para dejar de recibir estos correos, date de baja aquí: ${unsubscribeUrl}
 
 — Equipo EduScout · eduscout.cl`;
 
@@ -281,6 +324,10 @@ Para dejar de recibir estos correos, pausa o elimina tus alertas en EduScout.
       subject,
       html,
       text,
+      headers: {
+        'List-Unsubscribe': `<${oneClickUnsubscribeUrl}>`,
+        'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+      },
     };
   }
 

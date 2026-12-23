@@ -9,7 +9,7 @@ export class AlertMatchingService {
 
   constructor(private readonly alertsRepository: AlertsRepository) {}
 
-  async matchNewJobs(since: Date): Promise<number> {
+  async matchNewJobs(): Promise<number> {
     const alerts = await this.alertsRepository.findActiveAlerts();
     if (alerts.length === 0) return 0;
 
@@ -17,7 +17,7 @@ export class AlertMatchingService {
 
     for (const alert of alerts) {
       const jobIds = await this.alertsRepository.findMatchingJobIds(alert, {
-        since,
+        excludeAlertId: alert.id,
       });
       if (jobIds.length === 0) continue;
 

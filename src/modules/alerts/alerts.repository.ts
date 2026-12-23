@@ -1,5 +1,16 @@
 import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, count, eq, gte, inArray, isNull, or, sql, SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  count,
+  eq,
+  inArray,
+  isNull,
+  notExists,
+  or,
+  sql,
+  SQL,
+} from 'drizzle-orm';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import { DRIZZLE_PROVIDER } from '../database/database.module';
 import * as schema from '../../db/schema';
@@ -223,16 +234,33 @@ export class AlertsRepository {
   }
 
   /**
-   * IDs de ofertas activas que calzan con la alerta, resueltos en SQL.
-   * `since` limita a las creadas desde esa fecha (corrida de scraping).
+   * IDs de ofertas activas y canónicas que calzan con la alerta, resueltos en SQL.
+   * Si se indica `excludeAlertId`, descarta las ofertas que ya tienen un match
+   * para esa alerta (evita repetir avisos y evita INSERT con conflicto).
    */
   async findMatchingJobIds(
     alert: AlertMatchCriteria,
-    options: { since?: Date } = {},
+    options: { excludeAlertId?: number } = {},
   ): Promise<number[]> {
     const conditions = [
       eq(schema.jobs.isActive, true),
-      ...(options.since ? [gte(schema.jobs.createdAt, options.since)] : []),
+      // Solo la oferta canónica del grupo de duplicados genera matches.
+      isNull(schema.jobs.canonicalJobId),
+      ...(options.excludeAlertId !== undefined
+        ? [
+            notExists(
+              this.db
+                .select({ one: sql`1` })
+                .from(schema.alertMatches)
+                .where(
+                  and(
+                    eq(schema.alertMatches.alertId, options.excludeAlertId),
+                    eq(schema.alertMatches.jobId, schema.jobs.id),
+                  ),
+                ),
+            ),
+          ]
+        : []),
       ...buildAlertMatchConditions(alert),
     ];
 
@@ -308,7 +336,12 @@ export class AlertsRepository {
       orderBy: (m, { asc }) => [asc(m.matchedAt)],
     });
 
-    return matches.filter((m) => m.alert.isActive);
+    return matches.filter(
+      (m) =>
+        m.alert.isActive &&
+        m.job.isActive &&
+        !m.job.canonicalJobId,
+    );
   }
 
   async markNotified(matchIds: number[]): Promise<void> {

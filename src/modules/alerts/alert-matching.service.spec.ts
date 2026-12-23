@@ -155,8 +155,7 @@ describe('AlertMatchingService.replaceAlertMatches', () => {
 });
 
 describe('AlertMatchingService.matchNewJobs', () => {
-  it('evalúa cada alerta activa solo contra las ofertas creadas desde `since`', async () => {
-    const since = new Date('2026-12-23T06:00:00Z');
+  it('evalúa cada alerta activa excluyendo las ofertas con match previo', async () => {
     const calls: Array<{ alertId: number; options: unknown }> = [];
     const inserts: Array<[number, number[]]> = [];
     const alerts = [
@@ -176,10 +175,10 @@ describe('AlertMatchingService.matchNewJobs', () => {
       },
     });
 
-    expect(await service.matchNewJobs(since)).toBe(2);
+    expect(await service.matchNewJobs()).toBe(2);
     expect(calls).toEqual([
-      { alertId: 1, options: { since } },
-      { alertId: 2, options: { since } },
+      { alertId: 1, options: { excludeAlertId: 1 } },
+      { alertId: 2, options: { excludeAlertId: 2 } },
     ]);
     expect(inserts).toEqual([[1, [3, 4]]]);
   });
@@ -194,7 +193,7 @@ describe('AlertMatchingService.matchNewJobs', () => {
       },
     });
 
-    expect(await service.matchNewJobs(new Date())).toBe(0);
+    expect(await service.matchNewJobs()).toBe(0);
     expect(queried).toBe(false);
   });
 });

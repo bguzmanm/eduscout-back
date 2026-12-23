@@ -5,6 +5,7 @@ import {
   Delete,
   Get,
   NotFoundException,
+  Param,
   Patch,
   Post,
   Req,
@@ -35,6 +36,7 @@ import {
   RequestPasswordResetDto,
   ResetPasswordDto,
   UpdateCandidateDto,
+  VerifyEmailDto,
 } from './dtos/candidate.dto';
 
 const MAX_CV_SIZE = 5 * 1024 * 1024;
@@ -81,6 +83,24 @@ export class CandidatesController {
     return this.candidatesService.resetPassword(dto.token, dto.newPassword);
   }
 
+  @Post('verify-email')
+  @Throttle({ default: { limit: 10, ttl: 60000 } })
+  @ApiOperation({ summary: 'Verificar el correo del postulante con el token recibido' })
+  @ApiResponse({ status: 201, description: 'Correo verificado con éxito.' })
+  @ApiResponse({ status: 401, description: 'Enlace inválido o expirado.' })
+  async verifyEmail(@Body() dto: VerifyEmailDto) {
+    return this.candidatesService.verifyEmail(dto.token);
+  }
+
+  @Post('unsubscribe/:token')
+  @Throttle({ default: { limit: 20, ttl: 60000 } })
+  @ApiOperation({ summary: 'Dar de baja los correos de alertas con el token del enlace' })
+  @ApiResponse({ status: 201, description: 'Baja registrada.' })
+  @ApiResponse({ status: 404, description: 'Enlace de baja inválido.' })
+  async unsubscribe(@Param('token') token: string) {
+    return this.candidatesService.unsubscribe(token);
+  }
+
   @Get('me')
   @ApiBearerAuth()
   @UseGuards(CandidateAuthGuard)
@@ -97,6 +117,17 @@ export class CandidatesController {
   @ApiResponse({ status: 401, description: 'No autorizado.' })
   async updateMe(@Req() request: Request, @Body() dto: UpdateCandidateDto) {
     return this.candidatesService.updateProfile(getCandidateId(request), dto);
+  }
+
+  @Post('me/verify-email/resend')
+  @ApiBearerAuth()
+  @UseGuards(CandidateAuthGuard)
+  @Throttle({ default: { limit: 3, ttl: 60000 } })
+  @ApiOperation({ summary: 'Reenviar el correo de verificación' })
+  @ApiResponse({ status: 201, description: 'Correo de verificación reenviado.' })
+  @ApiResponse({ status: 401, description: 'No autorizado.' })
+  async resendVerification(@Req() request: Request) {
+    return this.candidatesService.resendVerification(getCandidateId(request));
   }
 
   @Post('me/telegram/link')

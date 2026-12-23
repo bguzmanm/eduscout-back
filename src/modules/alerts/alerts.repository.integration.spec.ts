@@ -75,6 +75,16 @@ describeDb('AlertsRepository.findMatchingJobIds (Postgres)', () => {
       region: 'Metropolitana',
       jobType: 'Jornada Completa',
     });
+    // Duplicado de `info`: no debe generar matches de alerta.
+    jobIds.dup = await insertJob({
+      sourceId: sourceBId,
+      externalId: 'dup',
+      title: 'Profesor de Informática',
+      description: 'Docencia en pregrado',
+      region: 'Metropolitana',
+      jobType: 'Jornada Completa',
+      canonicalJobId: jobIds.info,
+    });
     jobIds.desc = await insertJob({
       sourceId: sourceAId,
       externalId: 'desc',
@@ -194,22 +204,17 @@ describeDb('AlertsRepository.findMatchingJobIds (Postgres)', () => {
     ).toEqual([jobIds.desc]);
   });
 
-  it('con `since` solo considera ofertas creadas desde esa fecha', async () => {
+  it('con `excludeAlertId` excluye las ofertas que ya tienen match para esa alerta', async () => {
+    await repo.insertMatches(alertId, [jobIds.info]);
     expect(
-      await repo.findMatchingJobIds(
-        criteria({ keywords: ['profesor'] }),
-        { since: new Date('2019-01-01T00:00:00Z') },
-      ),
-    ).toEqual([jobIds.info, jobIds.old]);
-    expect(
-      await repo.findMatchingJobIds(criteria({ keywords: ['profesor'] }), {
-        since: new Date(Date.now() + 60_000),
+      await repo.findMatchingJobIds(criteria({ keywords: ['INFORMATICA'] }), {
+        excludeAlertId: alertId,
       }),
-    ).toEqual([]);
+    ).toEqual([jobIds.desc]);
   });
 
   it('inserta matches sin duplicar y replaceMatches reemplaza los anteriores', async () => {
-    expect(await repo.insertMatches(alertId, [jobIds.info, jobIds.desc])).toBe(2);
+    expect(await repo.insertMatches(alertId, [jobIds.info, jobIds.desc])).toBe(1);
     expect(await repo.insertMatches(alertId, [jobIds.info, jobIds.desc])).toBe(0);
 
     const matches = await db

@@ -1,15 +1,34 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  ForbiddenException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { AlertsRepository } from './alerts.repository';
 import { AlertMatchingService } from './alert-matching.service';
+import { CandidatesService } from '../candidates/candidates.service';
 
 @Injectable()
 export class AlertsService {
   constructor(
     private readonly alertsRepository: AlertsRepository,
     private readonly alertMatchingService: AlertMatchingService,
+    private readonly candidatesService: CandidatesService,
   ) {}
 
+  private async ensureCanReceiveAlerts(candidateId: number) {
+    const profile = await this.candidatesService.getProfile(candidateId);
+    const canUseTelegram =
+      Boolean(profile.notifications?.telegram) &&
+      Boolean(profile.notifications?.telegramLinked);
+    if (!profile.emailVerified && !canUseTelegram) {
+      throw new ForbiddenException(
+        'Verifica tu correo electrónico o vincula Telegram para activar alertas. Puedes hacerlo desde tu perfil.',
+      );
+    }
+  }
+
   async create(candidateId: number, dto: AlertCreateInput) {
+    await this.ensureCanReceiveAlerts(candidateId);
     const alert = await this.alertsRepository.create(candidateId, dto);
     const matchCount = await this.alertMatchingService.matchAlert(alert);
     await this.alertsRepository.markNotifiedByAlert(alert.id);
@@ -25,6 +44,9 @@ export class AlertsService {
   }
 
   async update(alertId: number, candidateId: number, dto: AlertUpdateInput) {
+    if (dto.isActive !== false) {
+      await this.ensureCanReceiveAlerts(candidateId);
+    }
     const updated = await this.alertsRepository.update(alertId, candidateId, dto);
     if (updated.isActive) {
       await this.alertMatchingService.replaceAlertMatches(updated);

@@ -175,7 +175,7 @@ export class ScrapingService {
       };
       await this.telegramService.sendReport(report);
 
-      await this.matchAlertsForRun(startedAt);
+      await this.matchAlertsForRun();
       await this.notifyAlertsForRun();
 
       const totalScraped = totalNew + totalUpdated;
@@ -228,7 +228,7 @@ export class ScrapingService {
         perSource: perSourceEntries,
       };
       await this.telegramService.sendReport(report);
-      await this.matchAlertsForRun(startedAt);
+      await this.matchAlertsForRun();
       await this.notifyAlertsForRun();
 
       return {

@@ -58,6 +58,18 @@ export class CandidatesRepository {
     return this.findOne(eq(schema.candidates.resetTokenHash, resetTokenHash));
   }
 
+  async findByEmailVerifyTokenHash(
+    hash: string,
+  ): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.emailVerifyTokenHash, hash));
+  }
+
+  async findByUnsubscribeToken(
+    token: string,
+  ): Promise<CandidateWithoutCv | undefined> {
+    return this.findOne(eq(schema.candidates.unsubscribeToken, token));
+  }
+
   async findByTelegramLinkToken(
     token: string,
   ): Promise<CandidateWithoutCv | undefined> {
@@ -120,6 +132,9 @@ export class CandidatesRepository {
     acquisitionMedium?: string | null;
     acquisitionCampaign?: string | null;
     acquisitionReferrer?: string | null;
+    emailVerifyTokenHash?: string | null;
+    emailVerifyTokenExpiresAt?: Date | null;
+    unsubscribeToken?: string | null;
   }): Promise<CandidateWithoutCv> {
     const [candidate] = await this.db
       .insert(schema.candidates)
