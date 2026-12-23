@@ -2,7 +2,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import { DRIZZLE_PROVIDER } from '../../database/database.module';
 import { PostgresJsDatabase } from 'drizzle-orm/postgres-js';
 import * as schema from '../../../db/schema';
-import { eq, count } from 'drizzle-orm';
+import { and, eq, count, isNull } from 'drizzle-orm';
 
 @Injectable()
 export class SourcesRepository {
@@ -28,7 +28,12 @@ export class SourcesRepository {
     const counts = await this.db
       .select({ sourceId: schema.jobs.sourceId, jobCount: count() })
       .from(schema.jobs)
-      .where(eq(schema.jobs.isActive, true))
+      .where(
+        and(
+          eq(schema.jobs.isActive, true),
+          isNull(schema.jobs.canonicalJobId),
+        ),
+      )
       .groupBy(schema.jobs.sourceId);
 
     const countBySource = new Map(

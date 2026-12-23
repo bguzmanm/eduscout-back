@@ -74,10 +74,13 @@ describe('JobsRepository.upsert', () => {
       schema.jobs.sourceId,
       schema.jobs.externalId,
     ]);
-    // El update conserva los campos nuevos y refresca las fechas de scraping.
+    // El insert y el update comparten el mismo timestamp de JS para evitar
+    // desfases de reloj entre app y DB.
     expect(call.conflict?.set.title).toBe('Profesor');
     expect(call.conflict?.set.scrapedAt).toBeInstanceOf(Date);
     expect(call.conflict?.set.updatedAt).toBe(call.conflict?.set.scrapedAt);
+    expect(call.values?.scrapedAt).toBe(call.conflict?.set.scrapedAt);
+    expect(call.values?.updatedAt).toBe(call.conflict?.set.scrapedAt);
     // `isNew` se calcula en SQL (xmax = 0), no en una consulta previa.
     expect(call.returning && 'isNew' in call.returning).toBe(true);
   });
@@ -169,17 +172,24 @@ async function regionCondition(region: string) {
 }
 
 describe('JobsRepository.findAll — búsqueda libre', () => {
-  it('usa immutable_unaccent (calza con los índices trigram) y OR por término', async () => {
+  it('usa texto completo en español con AND por término y fallback trigram', async () => {
     const { repo, captured } = buildListRepo();
     await repo.findAll({ q: 'Astrofísica Cuántica' });
     const query = dialect.sqlToQuery(captured[0]);
 
+    expect(query.sql).toContain("to_tsquery('spanish'");
+    expect(query.sql).toContain('@@');
     expect(query.sql).toContain('immutable_unaccent');
     expect(query.sql).not.toContain(' unaccent(');
     expect(query.sql).toContain('ANY(');
     expect(query.sql).toContain('ARRAY(SELECT');
     expect(query.sql).toContain('INNER JOIN "sources"');
-    const patterns = query.params.filter((p) => typeof p === 'string');
+    expect(query.sql).toContain(') AND (');
+    expect(query.params).toContain('astrofisica:*');
+    expect(query.params).toContain('cuantica:*');
+    const patterns = query.params.filter(
+      (p) => typeof p === 'string' && p.startsWith('%'),
+    );
     expect(patterns).toHaveLength(12);
     expect(new Set(patterns)).toEqual(
       new Set(['%astrofisica%', '%cuantica%']),

@@ -7,7 +7,7 @@ export class SearchJobsDto extends PaginationDto {
   @ApiProperty({
     required: false,
     description:
-      'Término de búsqueda (sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución. Si tiene varias palabras, calza cualquiera de ellas.',
+      'Término de búsqueda (sin distinguir mayúsculas ni acentos) en título, empresa, departamento, descripción, requisitos o institución. Varias palabras exigen todas (AND) y se ordenan por relevancia; incluye sinónimos académicos y palabras parciales.',
   })
   @IsOptional()
   @IsString()
@@ -162,6 +162,14 @@ export class JobResponseDto {
     description: 'URL para postular en el sitio original',
   })
   applyUrl: string;
+
+  @ApiProperty({
+    example: null,
+    description:
+      'ID de la oferta canónica si esta oferta es un duplicado de otra fuente; null si es la canónica.',
+    nullable: true,
+  })
+  canonicalJobId: number | null;
 
   @ApiProperty({
     example: true,

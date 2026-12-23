@@ -11,18 +11,23 @@ import {
   lt,
   count,
   isNotNull,
+  isNull,
   sql,
   SQL,
   desc,
   getTableColumns,
 } from 'drizzle-orm';
-import { buildJobKeywordCondition } from '../../../common/db/job-keyword-condition';
+import { buildJobSearchCondition } from '../../../common/db/job-search';
+import {
+  buildApplyUrlKey,
+  buildJobDedupeKey,
+  resolveCanonicalJobIds,
+} from '../../../common/utils/job-dedupe';
 import { REGIONS, normalizeRegion } from '../../../common/utils/regions';
 import {
   escapeLikePattern,
   normalizeRichText,
   normalizeText,
-  splitSearchKeywords,
 } from '../../../common/utils/text';
 
 /** Columnas de texto de una línea que los adapters scrapean con espacios raros. */
@@ -87,20 +92,24 @@ export class JobsRepository {
     limit = 20,
   ): Promise<{ items: JobWithSource[]; meta: { page: number; limit: number; total: number; totalPages: number } }> {
     const offset = (page - 1) * limit;
-    const conditions = this.buildFilterConditions(filters);
+    const { conditions, rank } = this.buildFilterConditions(filters);
+    const visible = and(
+      eq(schema.jobs.isActive, true),
+      isNull(schema.jobs.canonicalJobId),
+    );
 
     if (conditions.length === 0) {
       const items = await this.db.query.jobs.findMany({
         limit,
         offset,
-        where: eq(schema.jobs.isActive, true),
+        where: visible,
         orderBy: (j, { desc }) => [desc(j.scrapedAt), desc(j.publishedAt)],
         with: { source: true },
       });
       const [{ count: total }] = await this.db
         .select({ count: count() })
         .from(schema.jobs)
-        .where(eq(schema.jobs.isActive, true));
+        .where(visible);
       return {
         items,
         meta: {
@@ -112,7 +121,7 @@ export class JobsRepository {
       };
     }
 
-    const where = and(eq(schema.jobs.isActive, true), ...conditions);
+    const where = and(visible, ...conditions);
     const [results, [{ count: total }]] = await Promise.all([
       this.db
         .select()
@@ -122,7 +131,11 @@ export class JobsRepository {
           eq(schema.jobs.sourceId, schema.sources.id),
         )
         .where(where)
-        .orderBy(desc(schema.jobs.scrapedAt), desc(schema.jobs.publishedAt))
+        .orderBy(
+          ...(rank
+            ? [desc(rank), desc(schema.jobs.scrapedAt), desc(schema.jobs.publishedAt)]
+            : [desc(schema.jobs.scrapedAt), desc(schema.jobs.publishedAt)]),
+        )
         .limit(limit)
         .offset(offset),
       this.db
@@ -157,6 +170,7 @@ export class JobsRepository {
     sourceId: number,
     externalId: string,
     data: JobInput,
+    options: { sourceName?: string } = {},
   ): Promise<typeof schema.jobs.$inferSelect & { isNew: boolean }> {
     const clean = sanitizeJobText(data);
 
@@ -173,17 +187,34 @@ export class JobsRepository {
     }
 
     const payload = { ...clean, region };
+    const dedupeKey = buildJobDedupeKey({
+      title: String(payload.title ?? ''),
+      company: payload.company,
+      location: payload.location,
+      region: payload.region,
+      sourceName: options.sourceName,
+    });
+    const applyUrlKey = buildApplyUrlKey(payload.applyUrl);
+    const payloadWithKeys = { ...payload, dedupeKey, applyUrlKey };
     const now = new Date();
 
     // Una sola consulta por oferta: inserta o actualiza según la unique
     // (source_id, external_id). `xmax = 0` es true solo cuando la fila se
     // insertó; en un ON CONFLICT DO UPDATE trae el xid de la transacción.
+    // Se usa el mismo `now` de JS en INSERT y UPDATE para evitar desfases de
+    // reloj entre `eduscout-app` y `eduscout-db` al evaluar `deactivateMissingForSource`.
     const [saved] = await this.db
       .insert(schema.jobs)
-      .values({ sourceId, externalId, ...payload } as typeof schema.jobs.$inferInsert)
+      .values({
+        sourceId,
+        externalId,
+        ...payloadWithKeys,
+        scrapedAt: now,
+        updatedAt: now,
+      } as typeof schema.jobs.$inferInsert)
       .onConflictDoUpdate({
         target: [schema.jobs.sourceId, schema.jobs.externalId],
-        set: { ...payload, scrapedAt: now, updatedAt: now },
+        set: { ...payloadWithKeys, scrapedAt: now, updatedAt: now },
       })
       .returning({
         ...getTableColumns(schema.jobs),
@@ -209,11 +240,87 @@ export class JobsRepository {
     return deactivated.length;
   }
 
+  /**
+   * Desactiva ofertas de una fuente que ya no aparecieron en una corrida
+   * exitosa (sin fecha límite, antes quedaban activas para siempre).
+   */
+  async deactivateMissingForSource(
+    sourceId: number,
+    seenBefore: Date,
+    now: Date = new Date(),
+  ): Promise<number> {
+    const deactivated = await this.db
+      .update(schema.jobs)
+      .set({ isActive: false, updatedAt: now })
+      .where(
+        and(
+          eq(schema.jobs.sourceId, sourceId),
+          eq(schema.jobs.isActive, true),
+          lt(schema.jobs.scrapedAt, seenBefore),
+        ),
+      )
+      .returning({ id: schema.jobs.id });
+
+    return deactivated.length;
+  }
+
+  /**
+   * Recalcula qué oferta es la canónica de cada grupo de duplicados. Agrupa
+   * por huella (título + institución + ciudad) y por URL normalizada, elige el
+   * menor ID del grupo y apunta las demás ofertas a él.
+   */
+  async reconcileDuplicates(now: Date = new Date()): Promise<number> {
+    return this.db.transaction(async (tx) => {
+      const active = await tx
+        .select({
+          id: schema.jobs.id,
+          sourceId: schema.jobs.sourceId,
+          dedupeKey: schema.jobs.dedupeKey,
+          applyUrlKey: schema.jobs.applyUrlKey,
+          canonicalJobId: schema.jobs.canonicalJobId,
+        })
+        .from(schema.jobs)
+        .where(eq(schema.jobs.isActive, true));
+
+      const canonicalByJob = resolveCanonicalJobIds(active);
+      let changed = 0;
+
+      for (const row of active) {
+        const canonicalId = canonicalByJob.get(row.id) ?? row.id;
+        const desired = canonicalId === row.id ? null : canonicalId;
+        if (row.canonicalJobId === desired) continue;
+        await tx
+          .update(schema.jobs)
+          .set({ canonicalJobId: desired, updatedAt: now })
+          .where(eq(schema.jobs.id, row.id));
+        changed++;
+      }
+
+      const cleared = await tx
+        .update(schema.jobs)
+        .set({ canonicalJobId: null, updatedAt: now })
+        .where(
+          and(
+            eq(schema.jobs.isActive, false),
+            isNotNull(schema.jobs.canonicalJobId),
+          ),
+        )
+        .returning({ id: schema.jobs.id });
+
+      return changed + cleared.length;
+    });
+  }
+
   async getStats() {
+    const visible = and(
+      eq(schema.jobs.isActive, true),
+      isNull(schema.jobs.canonicalJobId),
+    );
+
     const totalResult = await this.db
       .select({ count: count() })
       .from(schema.jobs)
-      .where(eq(schema.jobs.isActive, true));
+      .where(visible);
 
     const activeSourcesResult = await this.db
       .select({ count: count() })
@@ -227,7 +334,7 @@ export class JobsRepository {
       })
       .from(schema.jobs)
       .leftJoin(schema.sources, eq(schema.jobs.sourceId, schema.sources.id))
-      .where(eq(schema.jobs.isActive, true))
+      .where(visible)
       .groupBy(schema.sources.slug);
 
     const byRegion = await this.db
@@ -238,7 +345,7 @@ export class JobsRepository {
       .from(schema.jobs)
       .where(
         and(
-          eq(schema.jobs.isActive, true),
+          visible,
           isNotNull(schema.jobs.region),
           inArray(schema.jobs.region, [...REGIONS]),
         ),
@@ -259,15 +366,17 @@ export class JobsRepository {
     };
   }
 
-  private buildFilterConditions(filters: JobsFilters): SQL[] {
+  private buildFilterConditions(filters: JobsFilters): {
+    conditions: SQL[];
+    rank: SQL | null;
+  } {
     const conditions: SQL[] = [];
+    let rank: SQL | null = null;
 
     if (filters.q) {
-      // Cada palabra busca por separado: "tecnologia informatica" calza si
-      // aparece cualquiera de las dos, igual que las keywords de las alertas.
-      const terms = splitSearchKeywords(filters.q);
-      const keywordCondition = buildJobKeywordCondition(terms);
-      if (keywordCondition) conditions.push(keywordCondition);
+      const search = buildJobSearchCondition(filters.q);
+      if (search.condition) conditions.push(search.condition);
+      rank = search.rank;
     }
 
     if (filters.sourceSlug) {
@@ -302,6 +411,6 @@ export class JobsRepository {
       conditions.push(gte(schema.jobs.publishedAt, new Date(filters.fromDate)));
     }
 
-    return conditions;
+    return { conditions, rank };
   }
 }
