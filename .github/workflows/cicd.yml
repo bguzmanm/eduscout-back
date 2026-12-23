@@ -13,7 +13,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: eduscout
+          POSTGRES_PASSWORD: eduscout
+          POSTGRES_DB: eduscout
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U eduscout -d eduscout"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://eduscout:eduscout@localhost:5432/eduscout
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.14
+
+      - name: Instalar dependencias
+        run: bun install --frozen-lockfile
+
+      - name: Aplicar migraciones contra Postgres efímero
+        run: bun run db:migrate
+
+      - name: Verificar que las migraciones estén sincronizadas con el esquema
+        run: |
+          bunx drizzle-kit generate
+          if [ -n "$(git status --porcelain drizzle)" ]; then
+            echo "drizzle-kit generate creó archivos nuevos: falta una migración en el repo"
+            git status --short drizzle
+            exit 1
+          fi
+
+      - name: Typecheck
+        run: bun run typecheck
+
+      # Sin --fix: en CI un error de lint debe fallar el job, no corregirse solo.
+      - name: Lint
+        run: bunx eslint "{src,apps,libs,test}/**/*.ts"
+
+      - name: Tests
+        run: bun test
+
   build-push:
+    needs: checks
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
