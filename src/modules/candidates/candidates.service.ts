@@ -78,7 +78,7 @@ export class CandidatesService {
       );
     }
 
-    const passwordHash = hashPassword(data.password);
+    const passwordHash = await hashPassword(data.password);
     const candidate = await this.candidatesRepository.create({
       name: data.name.trim(),
       email,
@@ -96,7 +96,10 @@ export class CandidatesService {
   async login(data: { email: string; password: string }) {
     const email = data.email.trim().toLowerCase();
     const candidate = await this.candidatesRepository.findByEmail(email);
-    if (!candidate || !verifyPassword(data.password, candidate.passwordHash)) {
+    if (
+      !candidate ||
+      !(await verifyPassword(data.password, candidate.passwordHash))
+    ) {
       throw new UnauthorizedException('Correo o contraseña incorrectos');
     }
 
@@ -189,13 +192,13 @@ export class CandidatesService {
     newPassword: string;
   }) {
     const candidate = await this.findOrThrow(id);
-    if (!verifyPassword(data.currentPassword, candidate.passwordHash)) {
+    if (!(await verifyPassword(data.currentPassword, candidate.passwordHash))) {
       throw new UnauthorizedException('La contraseña actual es incorrecta');
     }
 
     const updated = await this.candidatesRepository.setPassword(
       id,
-      hashPassword(data.newPassword),
+      await hashPassword(data.newPassword),
     );
     // La versión cambió: se emite un token nuevo para que la sesión actual
     // siga funcionando y las demás queden invalidadas.
@@ -285,7 +288,7 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
 
     await this.candidatesRepository.setPassword(
       candidate.id,
-      hashPassword(newPassword),
+      await hashPassword(newPassword),
       { clearResetToken: true },
     );
     return {

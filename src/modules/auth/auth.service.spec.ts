@@ -15,9 +15,9 @@ function makeConfig(overrides: Record<string, string> = {}) {
 }
 
 describe('AuthService', () => {
-  it('inicia sesión con credenciales correctas y devuelve un token admin', () => {
+  it('inicia sesión con credenciales correctas y devuelve un token admin', async () => {
     const service = new AuthService(makeConfig());
-    const result = service.login('admin', 'clave-segura');
+    const result = await service.login('admin', 'clave-segura');
 
     expect(result.token).toBeTruthy();
     expect(result.expiresIn).toBe(7200000);
@@ -26,10 +26,10 @@ describe('AuthService', () => {
     expect(payload.role).toBe('admin');
   });
 
-  it('rechaza credenciales incorrectas', () => {
+  it('rechaza credenciales incorrectas', async () => {
     const service = new AuthService(makeConfig());
-    expect(() => service.login('admin', 'incorrecta')).toThrow();
-    expect(() => service.login('otro', 'clave-segura')).toThrow();
+    await expect(service.login('admin', 'incorrecta')).rejects.toThrow();
+    await expect(service.login('otro', 'clave-segura')).rejects.toThrow();
   });
 
   it('emite y verifica tokens de candidato', () => {
@@ -49,9 +49,9 @@ describe('AuthService', () => {
     expect(service.verifyCandidateToken(result.token).tv).toBe(5);
   });
 
-  it('rechaza un token admin verificado con la clave equivocada', () => {
+  it('rechaza un token admin verificado con la clave equivocada', async () => {
     const service = new AuthService(makeConfig());
-    const result = service.login('admin', 'clave-segura');
+    const result = await service.login('admin', 'clave-segura');
 
     const other = new AuthService(
       makeConfig({ ADMIN_TOKEN_SECRET: 'otro-secreto' }),
@@ -66,9 +66,9 @@ describe('AuthService', () => {
     expect(() => service.verifyAdminToken(result.token)).toThrow();
   });
 
-  it('rechaza un token admin verificado como candidato', () => {
+  it('rechaza un token admin verificado como candidato', async () => {
     const service = new AuthService(makeConfig());
-    const result = service.login('admin', 'clave-segura');
+    const result = await service.login('admin', 'clave-segura');
 
     expect(() => service.verifyCandidateToken(result.token)).toThrow();
   });

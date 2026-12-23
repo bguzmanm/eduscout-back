@@ -30,7 +30,7 @@ const REQUIRED_PROD_SECRETS = [
 @Injectable()
 export class AuthService {
   private readonly username: string;
-  private readonly passwordHash: string;
+  private readonly passwordHash: Promise<string>;
   private readonly ttlMs: number;
   private readonly candidateTtlMs: number;
   private readonly adminJwt: JwtService;
@@ -85,12 +85,15 @@ export class AuthService {
     });
   }
 
-  login(username: string, password: string): LoginResult {
+  async login(username: string, password: string): Promise<LoginResult> {
     const usernameMatches = timingSafeEqual(
       createHmac('sha256', username).digest(),
       createHmac('sha256', this.username).digest(),
     );
-    const passwordMatches = verifyPassword(password, this.passwordHash);
+    const passwordMatches = await verifyPassword(
+      password,
+      await this.passwordHash,
+    );
 
     if (!usernameMatches || !passwordMatches) {
       throw new UnauthorizedException('Credenciales inválidas');

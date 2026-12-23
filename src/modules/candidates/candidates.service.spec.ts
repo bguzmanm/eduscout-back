@@ -139,13 +139,13 @@ describe('CandidatesService — recuperación de contraseña', () => {
     expect(result.message).toContain('Contraseña actualizada');
     const passwordHash = String(captured.passwordHash);
     expect(passwordHash).toBeTruthy();
-    expect(verifyPassword('nueva-clave-9', passwordHash)).toBe(true);
+    expect(await verifyPassword('nueva-clave-9', passwordHash)).toBe(true);
     expect(captured.clearResetToken).toBe(true);
   });
 
   it('cambiar la contraseña emite un token nuevo con la versión actualizada', async () => {
     const candidate = makeCandidate({
-      passwordHash: hashPassword('clave-actual'),
+      passwordHash: await hashPassword('clave-actual'),
     });
     const issued: Array<[number, number]> = [];
 
