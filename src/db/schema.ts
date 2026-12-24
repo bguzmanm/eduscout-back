@@ -164,7 +164,12 @@ export const candidates = pgTable('candidates', {
   id: serial('id').primaryKey(),
   name: varchar('name', { length: 255 }).notNull(),
   email: varchar('email', { length: 255 }).notNull().unique(),
-  passwordHash: varchar('password_hash', { length: 255 }).notNull(),
+  // NULL para cuentas creadas vía Google OAuth o Magic Link, sin contraseña.
+  passwordHash: varchar('password_hash', { length: 255 }),
+  // Origen de la cuenta: 'local' | 'google' | 'magic_link'.
+  authProvider: varchar('auth_provider', { length: 20 }).notNull().default('local'),
+  // Identificador estable de Google; permite vincular/reencontrar la cuenta.
+  googleSub: varchar('google_sub', { length: 255 }).unique(),
   // Se incrementa al cambiar/resetear la contraseña: invalida tokens previos.
   tokenVersion: integer('token_version').default(0).notNull(),
   phone: varchar('phone', { length: 50 }),
@@ -217,6 +222,21 @@ export const candidatesRelations = relations(candidates, ({ many }) => ({
   alerts: many(alerts),
   savedJobs: many(savedJobs),
 }));
+
+// Enlaces de acceso por correo (Magic Link). Solo se persiste el hash SHA-256
+// del token enviado; el token en claro vive únicamente en el correo.
+export const candidateMagicLinks = pgTable(
+  'candidate_magic_links',
+  {
+    id: serial('id').primaryKey(),
+    email: varchar('email', { length: 255 }).notNull(),
+    tokenHash: varchar('token_hash', { length: 64 }).notNull().unique(),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [index('candidate_magic_links_email_idx').on(t.email)],
+);
 
 export const alerts = pgTable('alerts', {
   id: serial('id').primaryKey(),

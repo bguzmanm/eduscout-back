@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   ConflictException,
   Injectable,
   Logger,
@@ -8,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { createHash, randomBytes } from 'node:crypto';
 import { AuthService } from '../auth/auth.service';
+import { toCandidateProfile } from '../../common/utils/candidate-profile';
 import { hashPassword, verifyPassword } from '../../common/utils/password';
 import { MailerService } from '../mailer/mailer.service';
 import { CandidatesRepository, type CvFile } from './candidates.repository';
@@ -104,7 +106,7 @@ export class CandidatesService {
       candidate.id,
       candidate.tokenVersion,
     );
-    return { token: session.token, candidate: this.toProfile(candidate) };
+    return { token: session.token, candidate: toCandidateProfile(candidate) };
   }
 
   async login(data: { email: string; password: string }) {
@@ -121,12 +123,12 @@ export class CandidatesService {
       candidate.id,
       candidate.tokenVersion,
     );
-    return { token: session.token, candidate: this.toProfile(candidate) };
+    return { token: session.token, candidate: toCandidateProfile(candidate) };
   }
 
   async getProfile(id: number) {
     const candidate = await this.findOrThrow(id);
-    return this.toProfile(candidate);
+    return toCandidateProfile(candidate);
   }
 
   async updateProfile(
@@ -148,7 +150,7 @@ export class CandidatesService {
       digestFrequency: data.digestFrequency ?? candidate.digestFrequency,
       ...(data.notifyByEmail === true ? { emailSuppressedAt: null } : {}),
     });
-    return this.toProfile(updated);
+    return toCandidateProfile(updated);
   }
 
   async verifyEmail(token: string) {
@@ -299,6 +301,11 @@ export class CandidatesService {
     newPassword: string;
   }) {
     const candidate = await this.findOrThrow(id);
+    if (!candidate.passwordHash) {
+      throw new BadRequestException(
+        'Esta cuenta no usa contraseña. Ingresa con Google o solicita un enlace de acceso por correo.',
+      );
+    }
     if (!(await verifyPassword(data.currentPassword, candidate.passwordHash))) {
       throw new UnauthorizedException('La contraseña actual es incorrecta');
     }
@@ -428,7 +435,7 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
     await this.findOrThrow(id);
     const updated = await this.candidatesRepository.saveCv(id, file);
     return {
-      profile: this.toProfile(updated),
+      profile: toCandidateProfile(updated),
       message: 'CV subido con éxito',
     };
   }
@@ -457,48 +464,4 @@ Si no has solicitado este cambio, no es necesario hacer nada: tu contraseña seg
     return candidate;
   }
 
-  private toProfile(candidate: {
-    id: number;
-    name: string;
-    email: string;
-    phone: string | null;
-    cvFileName: string | null;
-    cvMimeType: string | null;
-    cvSizeBytes: number | null;
-    cvStatus: string;
-    cvUploadedAt: Date | null;
-    notifyByEmail: boolean;
-    notifyByTelegram: boolean;
-    telegramChatId: string | null;
-    emailVerifiedAt?: Date | null;
-    emailSuppressedAt?: Date | null;
-    digestFrequency?: string | null;
-    createdAt: Date;
-    updatedAt: Date;
-  }) {
-    return {
-      id: candidate.id,
-      name: candidate.name,
-      email: candidate.email,
-      phone: candidate.phone,
-      emailVerified: Boolean(candidate.emailVerifiedAt),
-      emailSuppressed: Boolean(candidate.emailSuppressedAt),
-      digestFrequency:
-        candidate.digestFrequency === 'weekly' ? 'weekly' : 'instant',
-      cv: {
-        fileName: candidate.cvFileName,
-        mimeType: candidate.cvMimeType,
-        sizeBytes: candidate.cvSizeBytes,
-        status: candidate.cvStatus,
-        uploadedAt: candidate.cvUploadedAt,
-      },
-      notifications: {
-        email: candidate.notifyByEmail,
-        telegram: candidate.notifyByTelegram,
-        telegramLinked: Boolean(candidate.telegramChatId),
-      },
-      createdAt: candidate.createdAt,
-      updatedAt: candidate.updatedAt,
-    };
-  }
 }

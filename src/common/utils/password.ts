@@ -19,8 +19,9 @@ export async function hashPassword(password: string): Promise<string> {
 
 export async function verifyPassword(
   password: string,
-  stored: string,
+  stored: string | null | undefined,
 ): Promise<boolean> {
+  if (!stored) return false;
   const [salt, derivedHex] = stored.split(':');
   if (!salt || !derivedHex) return false;
 

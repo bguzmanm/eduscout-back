@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { ConfigService } from '@nestjs/config';
 import {
+  BadRequestException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -654,5 +655,54 @@ describe('CandidatesService — preferencias y vinculación de Telegram', () => 
 
     expect(result.message).toContain('desvinculado');
     expect(unlinked).toEqual([1]);
+  });
+});
+
+describe('CandidatesService — cuentas sin contraseña (Google / Magic Link)', () => {
+  it('rechaza login con contraseña en cuentas sin passwordHash', async () => {
+    const service = buildService({
+      findByEmail: () =>
+        Promise.resolve(makeCandidate({ passwordHash: null, authProvider: 'google' })),
+    });
+
+    await expect(
+      service.login({ email: 'roberto@mail.com', password: 'cualquiera' }),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rechaza el cambio de contraseña en cuentas sin passwordHash', async () => {
+    const service = buildService({
+      findById: () =>
+        Promise.resolve(makeCandidate({ passwordHash: null, authProvider: 'magic_link' })),
+    });
+
+    await expect(
+      service.changePassword(1, {
+        currentPassword: 'actual',
+        newPassword: 'nueva-clave-9',
+      }),
+    ).rejects.toThrow(BadRequestException);
+  });
+
+  it('permite crear una contraseña mediante el flujo de recuperación', async () => {
+    const token = 'token-reset';
+    const candidate = makeCandidate({
+      passwordHash: null,
+      authProvider: 'google',
+      resetTokenHash: hashOf(token),
+      resetTokenExpiresAt: new Date(Date.now() + 60_000),
+    });
+    let savedHash: string | null = null;
+    const service = buildService({
+      findByResetTokenHash: () => Promise.resolve(candidate),
+      setPassword: (_id: number, passwordHash: string) => {
+        savedHash = passwordHash;
+        return Promise.resolve({ ...candidate, passwordHash });
+      },
+    });
+
+    await service.resetPassword(token, 'nueva-clave-9');
+    expect(savedHash).toBeTruthy();
+    expect(await verifyPassword('nueva-clave-9', savedHash)).toBe(true);
   });
 });

@@ -127,7 +127,7 @@ export class CandidatesRepository {
   async create(data: {
     name: string;
     email: string;
-    passwordHash: string;
+    passwordHash: string | null;
     acquisitionSource?: string | null;
     acquisitionMedium?: string | null;
     acquisitionCampaign?: string | null;

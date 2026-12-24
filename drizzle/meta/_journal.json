@@ -197,6 +197,13 @@
       "when": 1798047445701,
       "tag": "0027_add_job_search_vector_index",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1798068778404,
+      "tag": "0028_candidate_oauth_magic_link",
+      "breakpoints": true
     }
   ]
 }
